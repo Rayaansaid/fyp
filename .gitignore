@@ -1,0 +1,27 @@
+# secrets
+.env
+.env.local
+**/.env
+**/.env.local
+!**/.env.example
+
+# deps / builds
+node_modules/
+dist/
+build/
+.expo/
+web-build/
+__pycache__/
+*.pyc
+.venv/
+
+# supabase local state
+supabase/.temp/
+supabase/.branches/
+
+# whisper model cache
+whisper/models/
+
+# os
+.DS_Store
+Thumbs.db

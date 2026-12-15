@@ -1,0 +1,38 @@
+# Minutely processing services.
+# Supabase (Postgres + Auth + Storage + Realtime) runs separately via `npx supabase start`.
+#
+#   docker compose up -d whisper          # just the transcription service (worker via `npm run dev` in worker/)
+#   docker compose up -d                  # whisper + pipeline worker
+services:
+  whisper:
+    build: ./whisper
+    ports:
+      - "9000:9000"
+    environment:
+      WHISPER_MODEL: ${WHISPER_MODEL:-small}
+      WHISPER_DEVICE: ${WHISPER_DEVICE:-auto}
+      WHISPER_COMPUTE_TYPE: ${WHISPER_COMPUTE_TYPE:-auto}
+      WHISPER_LANGUAGE: ${WHISPER_LANGUAGE:-en}
+    volumes:
+      - ./whisper/models:/models # model cache survives rebuilds
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+
+  worker:
+    build: ./worker
+    env_file: .env
+    environment:
+      # Reach the Supabase CLI stack and the whisper container from inside Docker
+      SUPABASE_URL: http://host.docker.internal:54321
+      WHISPER_URL: http://whisper:9000
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      - whisper
+    restart: unless-stopped

@@ -1,0 +1,31 @@
+{
+  "name": "minutely-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minutely processing pipeline: Whisper transcription -> attendee name resolution -> DeepSeek action-item-driven summarisation",
+  "type": "module",
+  "engines": {
+    "node": ">=20.12"
+  },
+  "scripts": {
+    "dev": "tsx watch src/index.ts",
+    "start": "node dist/index.js",
+    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@supabase/supabase-js": "^2.109.0",
+    "double-metaphone": "^2.0.1",
+    "undici": "^7.30.5",
+    "ws": "^8.23.2",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "@types/ws": "^8.18.2",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.12"
+  }
+}
