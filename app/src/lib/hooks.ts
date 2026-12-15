@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useFocusEffect } from 'expo-router';
+import { useCallback, useEffect, useRef } from 'react';
 
 import { getMeetingStatus } from './api';
+import { onReconnect } from './pwa';
 import { supabase } from './supabase';
 import { isProcessing, type Meeting } from './types';
 
@@ -65,4 +67,35 @@ export function useMeetingsChanged(onChange: () => void) {
       supabase.removeChannel(channel);
     };
   }, []);
+}
+
+/**
+ * Run `load` when the screen mounts (and again whenever `load` itself changes, e.g. a new search
+ * query), each time the user comes back to the screen, and when the connection returns.
+ *
+ * `useFocusEffect` alone is not enough: right after sign-in, Expo Router mounts the tab screens
+ * without emitting a focus event, which left the first screen on its spinner until a reload.
+ */
+export function useLoadOnFocus(load: () => unknown) {
+  const cb = useRef(load);
+  const lastRun = useRef(0);
+  useEffect(() => {
+    cb.current = load;
+  });
+
+  useEffect(() => {
+    lastRun.current = Date.now();
+    load();
+  }, [load]);
+
+  useEffect(() => onReconnect(() => cb.current()), []);
+
+  useFocusEffect(
+    useCallback(() => {
+      // The first focus event arrives together with the mount, which has just loaded.
+      if (Date.now() - lastRun.current < 1000) return;
+      lastRun.current = Date.now();
+      cb.current();
+    }, []),
+  );
 }

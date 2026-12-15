@@ -7,6 +7,8 @@ export type MeetingStatus = Database['public']['Enums']['meeting_status'];
 export type TranscriptRow = Tables['transcripts']['Row'];
 export type SummaryRow = Tables['summaries']['Row'];
 export type ActionItem = Tables['action_items']['Row'];
+/** An entry of the user's name list: a person's name and the spellings ASR produces for it. */
+export type KnownName = Tables['known_names']['Row'];
 
 export interface Segment {
   start?: number;
@@ -20,9 +22,17 @@ export interface Decision {
   quote: string | null;
 }
 
+/** A chapter of the meeting. `start` (seconds) is set when the transcript has timestamps. */
 export interface Topic {
   title: string;
   summary: string;
+  start?: number | null;
+}
+
+/** A request to jump to a moment of the meeting; `n` makes repeated requests for the same time distinct. */
+export interface SeekRequest {
+  at: number;
+  n: number;
 }
 
 export interface NameCorrection {

@@ -1,4 +1,5 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
+import { Image } from 'expo-image';
 import type { ComponentProps, ReactNode } from 'react';
 import { ActivityIndicator, Pressable, Text, TextInput, View, type TextInputProps } from 'react-native';
 
@@ -22,6 +23,13 @@ export const colors = {
 
 export function Icon({ name, size = 18, color = colors.muted }: { name: IconName; size?: number; color?: string }) {
   return <Ionicons name={name} size={size} color={color} />;
+}
+
+const APP_ICON = require('../../assets/images/icon.png');
+
+/** The Minutely mark (the app icon, rounded like a launcher icon). */
+export function Logo({ size = 40 }: { size?: number }) {
+  return <Image source={APP_ICON} style={{ width: size, height: size, borderRadius: size * 0.26 }} accessibilityLabel="Minutely" />;
 }
 
 /** Centred, width-capped column so the web build reads well on desktop. */
@@ -146,9 +154,10 @@ export function Chip({
 }
 
 const STATUS: Record<MeetingStatus, { label: string; box: string; text: string; icon: IconName; color: string }> = {
-  queued: { label: 'Queued', box: 'bg-slate-100', text: 'text-slate-600', icon: 'time-outline', color: colors.muted },
-  transcribing: { label: 'Transcribing', box: 'bg-amber-50', text: 'text-amber-700', icon: 'mic-outline', color: '#b45309' },
-  summarising: { label: 'Summarising', box: 'bg-brand-50', text: 'text-brand-700', icon: 'sparkles-outline', color: colors.brand },
+  // The steps of processing are not shown to the user: all three read "Processing".
+  queued: { label: 'Processing', box: 'bg-brand-50', text: 'text-brand-700', icon: 'sync-outline', color: colors.brand },
+  transcribing: { label: 'Processing', box: 'bg-brand-50', text: 'text-brand-700', icon: 'sync-outline', color: colors.brand },
+  summarising: { label: 'Processing', box: 'bg-brand-50', text: 'text-brand-700', icon: 'sync-outline', color: colors.brand },
   ready: { label: 'Ready', box: 'bg-emerald-50', text: 'text-emerald-700', icon: 'checkmark-circle-outline', color: colors.success },
   failed: { label: 'Failed', box: 'bg-rose-50', text: 'text-rose-700', icon: 'alert-circle-outline', color: colors.danger },
 };

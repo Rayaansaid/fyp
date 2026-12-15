@@ -14,9 +14,11 @@ import {
   inferAttendeesFromLabels,
   isGenericSpeakerLabel,
   mergeCorrections,
+  normaliseName,
   resolveName,
   resolveOwner,
   resolveSpeakers,
+  type KnownName,
   type NameCorrection,
   type Roster,
 } from './names.js';
@@ -50,6 +52,33 @@ export function resolveTranscriptNames(segments: Segment[], roster: Roster) {
   };
 }
 
+/** Most names to list in Whisper's prompt (it only keeps the last ~224 tokens of a prompt). */
+const MAX_PRIMED_NAMES = 40;
+
+/**
+ * Layer 1 of name resolution: Whisper's initial prompt and hotwords, built from the meeting's attendees
+ * and then the user's name list (people who come up often), so the decoder favours their spellings.
+ */
+export function whisperPriming(attendees: readonly string[], known: readonly KnownName[]): { initialPrompt?: string; hotwords?: string } {
+  const attendeeKeys = new Set(attendees.map(normaliseName));
+  const others = known.map((k) => k.name).filter((n) => !attendeeKeys.has(normaliseName(n)));
+  const listed = attendees.slice(0, MAX_PRIMED_NAMES);
+  const extra = others.slice(0, Math.max(0, MAX_PRIMED_NAMES - listed.length));
+  const prompt = [
+    listed.length ? `Meeting attendees: ${listed.join(', ')}.` : '',
+    extra.length ? `Other people who may be mentioned: ${extra.join(', ')}.` : '',
+  ].filter(Boolean);
+  const names = [...listed, ...extra];
+  return { initialPrompt: prompt.join(' ') || undefined, hotwords: names.length ? names.join(' ') : undefined };
+}
+
+/** The user's name list (Account → Name list), used as a second-tier roster for every meeting. */
+async function loadKnownNames(sb: SupabaseClient<Database>, userId: string): Promise<KnownName[]> {
+  const { data, error } = await sb.from('known_names').select('name, aliases').eq('user_id', userId).order('created_at');
+  if (error) throw new Error(`Could not read the name list: ${error.message}`);
+  return data ?? [];
+}
+
 function asSegments(json: Json): Segment[] {
   return Array.isArray(json) ? (json as unknown as Segment[]) : [];
 }
@@ -70,6 +99,7 @@ export async function processMeeting(deps: PipelineDeps, meeting: Meeting): Prom
   };
 
   let attendees = [...(meeting.attendees ?? [])];
+  const knownNames = await loadKnownNames(sb, meeting.user_id);
 
   // -------------------------------------------------------------------------
   // 1. Transcript (skipped on re-summarise: an existing transcript is reused)
@@ -86,13 +116,9 @@ export async function processMeeting(deps: PipelineDeps, meeting: Meeting): Prom
     let raw: Raw;
 
     const whisper = async (blob: Blob, filename: string): Promise<Raw> => {
-      await stage('transcribing', attendees.length ? 'Transcribing with Whisper (primed with attendee names)' : 'Transcribing with Whisper');
-      const w = await transcribeAudio(deps.whisperUrl, blob, filename, {
-        language: deps.whisperLanguage,
-        // Layer 1 of name resolution: bias the decoder toward the attendees' spellings.
-        initialPrompt: attendees.length ? `Meeting attendees: ${attendees.join(', ')}.` : undefined,
-        hotwords: attendees.length ? attendees.join(' ') : undefined,
-      });
+      const priming = whisperPriming(attendees, knownNames);
+      await stage('transcribing', priming.hotwords ? 'Transcribing with Whisper (primed with your names)' : 'Transcribing with Whisper');
+      const w = await transcribeAudio(deps.whisperUrl, blob, filename, { language: deps.whisperLanguage, ...priming });
       if (!w.segments.length) throw new Error('No speech was detected in the recording');
       log(`[${meeting.id.slice(0, 8)}] whisper: ${w.duration ?? '?'}s audio in ${w.processing_seconds}s on ${w.engine}`);
       return { segments: w.segments, text: w.text, engine: w.engine, language: w.language, duration: w.duration };
@@ -149,8 +175,8 @@ export async function processMeeting(deps: PipelineDeps, meeting: Meeting): Prom
       }
     }
 
-    // Layers 2 + 3: correct names in the text, snap speaker labels to attendees.
-    const roster = buildRoster(attendees);
+    // Layers 2 + 3: correct names in the text, snap speaker labels to attendees (then the name list).
+    const roster = buildRoster(attendees, knownNames);
     const resolved = resolveTranscriptNames(raw.segments, roster);
     segments = resolved.segments;
     fixes = resolved.fixes;
@@ -172,7 +198,8 @@ export async function processMeeting(deps: PipelineDeps, meeting: Meeting): Prom
   } else {
     // Re-summarise: re-apply name resolution with the (possibly edited) attendee list.
     // Speaker assignments the user made by hand are kept if that person is still an attendee.
-    const roster = buildRoster(attendees);
+    // A name list entry added since the first run (e.g. "Sui" -> "Soo Wei") is applied here too.
+    const roster = buildRoster(attendees, knownNames);
     const resolved = resolveTranscriptNames(asSegments(existing.segments), roster);
     segments = resolved.segments;
     fixes = resolved.fixes;
@@ -197,7 +224,7 @@ export async function processMeeting(deps: PipelineDeps, meeting: Meeting): Prom
   // 2. Summary + action items
   // -------------------------------------------------------------------------
   await stage('summarising', 'Summarising with ' + llm.label);
-  const roster = buildRoster(attendees);
+  const roster = buildRoster(attendees, knownNames);
   const result = await summarise(llm, { title: meeting.title, attendees, segments, speakerMap }, (d) => stage('summarising', d));
 
   // Generic labels ("Speaker 1") the model identified from context, validated against the roster.
@@ -226,7 +253,7 @@ export async function processMeeting(deps: PipelineDeps, meeting: Meeting): Prom
       overview: fix(result.overview),
       key_points: result.key_points.map(fix),
       decisions: result.decisions.map((d) => ({ text: fix(d.text), quote: fixOpt(d.quote) })),
-      topics: result.topics.map((t) => ({ title: fix(t.title), summary: fix(t.summary) })),
+      topics: result.topics.map((t) => ({ title: fix(t.title), summary: fix(t.summary), start: t.start })),
       model: result.model,
       chunk_count: result.chunkCount,
       prompt_tokens: result.promptTokens,

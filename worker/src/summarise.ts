@@ -4,14 +4,17 @@
  *   transcript ──chunk──► [map: per part → topic sections, each with its own decisions + action items]  (parallel)
  *                                     │
  *                                     ▼
- *                         [reduce: dedupe + consolidate → overview, key points, decisions, action items, topics]
+ *                         [reduce: dedupe + consolidate → overview, key points, decisions, action items, chapters]
+ *                                     │
+ *                                     ▼
+ *                         [anchor: each chapter's start time checked against the transcript's own timestamps]
  *
  * Action items are extracted per topic section in the map stage rather than bolted on to a generic
  * summary, so tasks mentioned in passing are not lost when a long meeting is condensed.
  */
 import { z } from 'zod';
 import type { ChatMessage, LlmClient } from './llm.js';
-import { renderSegment, type Segment } from './transcript.js';
+import { parseTimestamp, renderSegment, type Segment } from './transcript.js';
 
 // ---------------------------------------------------------------------------
 // Output schemas (lenient: malformed items are dropped, not fatal)
@@ -51,6 +54,7 @@ const SpeakerIdentity = z.object({ label: text.min(1), name: text.min(1), eviden
 const Section = z.object({
   title: text.default('Discussion'),
   summary: text.default(''),
+  start: nullableText,
   key_points: listOf(text.min(3)),
   decisions: listOf(Decision),
   action_items: listOf(ActionItem),
@@ -66,20 +70,29 @@ const ReduceOutput = z.object({
   key_points: listOf(text.min(3)),
   decisions: listOf(Decision),
   action_items: listOf(ActionItem),
-  topics: listOf(z.object({ title: text.min(1), summary: text.default('') })),
+  topics: listOf(z.object({ title: text.min(1), summary: text.default(''), start: nullableText })),
 });
 
 export type ActionItemOut = z.output<typeof ActionItem>;
 export type DecisionOut = { text: string; quote: string | null };
 export type SectionOut = z.output<typeof Section>;
 export type SpeakerIdentityOut = z.output<typeof SpeakerIdentity>;
+type ReduceOut = z.output<typeof ReduceOutput>;
+
+/** A chapter of the meeting: a topic and, when the transcript has timestamps, where it starts (seconds). */
+export interface ChapterOut {
+  title: string;
+  summary: string;
+  start: number | null;
+}
 
 export interface SummaryResult {
   overview: string;
   key_points: string[];
   decisions: DecisionOut[];
   action_items: ActionItemOut[];
-  topics: { title: string; summary: string }[];
+  /** Chapters in meeting order (stored in summaries.topics). */
+  topics: ChapterOut[];
   speaker_identities: SpeakerIdentityOut[];
   model: string;
   chunkCount: number;
@@ -117,6 +130,8 @@ ${attendeeLine(input.attendees)}
 Split this part of the transcript into 1-6 topic sections, in order. For each section extract:
 - "title": short topic title
 - "summary": 1-3 sentences
+- "start": the timestamp in square brackets at the start of the section's first transcript line, copied exactly
+  without the brackets (e.g. "12:30"); null if the transcript lines have no timestamps
 - "key_points": important facts, figures and discussion points
 - "decisions": things the group agreed or decided, each {"text", "quote"} where quote is a short verbatim excerpt
 - "action_items": concrete follow-up tasks, each {"description", "owner", "due", "quote"}:
@@ -132,7 +147,7 @@ with confidence as a named attendee from context (e.g. they are addressed by nam
 {"label", "name", "evidence"}. Return [] if unsure.
 
 JSON shape:
-{"sections":[{"title":"","summary":"","key_points":[],"decisions":[{"text":"","quote":""}],"action_items":[{"description":"","owner":null,"due":null,"quote":""}]}],"speaker_identities":[]}
+{"sections":[{"title":"","summary":"","start":"","key_points":[],"decisions":[{"text":"","quote":""}],"action_items":[{"description":"","owner":null,"due":null,"quote":""}]}],"speaker_identities":[]}
 
 <transcript>
 ${chunk}
@@ -154,10 +169,12 @@ Consolidate them into the final minutes:
 - "key_points": the 3-10 most important points, deduplicated
 - "decisions": all distinct decisions, deduplicated, each {"text", "quote"}
 - "action_items": every distinct task. Merge duplicates (keep the most specific owner and due date). Keep the order of first mention. Do not drop distinct tasks.
-- "topics": [{"title", "summary"}] in meeting order, merging sections that continue the same topic
+- "topics": the meeting's chapters in chronological order, each {"title", "summary", "start"}. Merge sections that continue
+  the same subject; "start" is copied exactly from the first section the chapter covers. Use one chapter per distinct
+  stretch of discussion (usually 3-12; fewer for a short meeting).
 
 JSON shape:
-{"overview":"","key_points":[],"decisions":[{"text":"","quote":""}],"action_items":[{"description":"","owner":null,"due":null,"quote":""}],"topics":[{"title":"","summary":""}]}
+{"overview":"","key_points":[],"decisions":[{"text":"","quote":""}],"action_items":[{"description":"","owner":null,"due":null,"quote":""}],"topics":[{"title":"","summary":"","start":""}]}
 
 <sections>
 ${JSON.stringify(sections, null, 1)}
@@ -239,7 +256,7 @@ async function mapLimit<T, R>(items: T[], limit: number, fn: (item: T, i: number
 }
 
 /** Deterministic fallback if the reduce step keeps failing: concatenate the sections. */
-function mergeSections(sections: SectionOut[]): Omit<SummaryResult, 'speaker_identities' | 'model' | 'chunkCount' | 'promptTokens' | 'completionTokens'> {
+function mergeSections(sections: SectionOut[]): ReduceOut {
   const dedupe = <T>(items: T[], key: (t: T) => string) => {
     const seen = new Set<string>();
     return items.filter((t) => {
@@ -254,8 +271,28 @@ function mergeSections(sections: SectionOut[]): Omit<SummaryResult, 'speaker_ide
     key_points: dedupe(sections.flatMap((s) => s.key_points), (t) => t).slice(0, 10),
     decisions: dedupe(sections.flatMap((s) => s.decisions), (d) => d.text),
     action_items: dedupe(sections.flatMap((s) => s.action_items), (a) => a.description),
-    topics: sections.map((s) => ({ title: s.title, summary: s.summary })),
+    topics: sections.map((s) => ({ title: s.title, summary: s.summary, start: s.start })),
   };
+}
+
+/**
+ * Turn the model's chapter start times ("12:30", "[1:02:03]") into seconds that point at a real moment
+ * of the transcript. Each time is snapped to the nearest transcript line; a time past the end of the
+ * meeting, an unreadable one, or any time at all for a transcript without timestamps becomes null.
+ * When every chapter has a start they are put in time order.
+ */
+export function anchorChapters(topics: readonly { title: string; summary: string; start: string | null }[], segments: readonly Segment[]): ChapterOut[] {
+  const starts = segments.map((s) => s.start).filter((t): t is number => typeof t === 'number' && Number.isFinite(t));
+  const last = starts.length ? Math.max(...starts) : -1;
+  const anchor = (raw: string | null): number | null => {
+    const cleaned = raw?.replace(/[[\]\s]/g, '') ?? '';
+    if (!starts.length || !/^\d{1,2}(:\d{1,2}){1,2}([.,]\d+)?$/.test(cleaned)) return null;
+    const secs = parseTimestamp(cleaned);
+    if (secs > last + 1) return null;
+    return starts.reduce((best, t) => (Math.abs(t - secs) < Math.abs(best - secs) ? t : best), starts[0]!);
+  };
+  const chapters = topics.map((t) => ({ title: t.title, summary: t.summary, start: anchor(t.start) }));
+  return chapters.every((c) => c.start !== null) ? [...chapters].sort((a, b) => a.start! - b.start!) : chapters;
 }
 
 export async function summarise(
@@ -283,7 +320,7 @@ export async function summarise(
   if (!sections.length) throw new Error('The model found no content to summarise in this transcript');
 
   await onProgress('Consolidating summary');
-  let final: Omit<SummaryResult, 'speaker_identities' | 'model' | 'chunkCount' | 'promptTokens' | 'completionTokens'>;
+  let final: ReduceOut;
   try {
     final = await callJson(llm, reduceMessages(input, sections), ReduceOutput, usage, 16_000);
   } catch (e) {
@@ -293,6 +330,7 @@ export async function summarise(
 
   return {
     ...final,
+    topics: anchorChapters(final.topics, input.segments),
     speaker_identities,
     model: usage.model,
     chunkCount: chunks.length,

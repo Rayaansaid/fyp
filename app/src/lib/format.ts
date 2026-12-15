@@ -82,3 +82,23 @@ export function detectSpeakers(text: string): string[] {
   }
   return [...found].filter(([, n]) => n >= 1).sort((a, b) => b[1] - a[1]).map(([l]) => l).slice(0, 20);
 }
+
+/** Tidy a name typed by the user: single spaces, no surrounding whitespace. */
+export function cleanName(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim();
+}
+
+/** "Sui, Su Wei" -> ["Sui", "Su Wei"]: trimmed, de-duplicated (ignoring case), without the name itself. */
+export function parseAliases(raw: string, name: string): string[] {
+  const own = cleanName(name).toLowerCase();
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const piece of raw.split(/[,;\n]/)) {
+    const alias = cleanName(piece).slice(0, 60);
+    const key = alias.toLowerCase();
+    if (!alias || key === own || seen.has(key)) continue;
+    seen.add(key);
+    out.push(alias);
+  }
+  return out.slice(0, 20);
+}

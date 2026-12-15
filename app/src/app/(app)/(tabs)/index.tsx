@@ -1,11 +1,11 @@
-import { Link, useFocusEffect } from 'expo-router';
+import { Link } from 'expo-router';
 import { useCallback, useEffect, useState } from 'react';
 import { FlatList, Pressable, RefreshControl, Text, TextInput, View } from 'react-native';
 
 import { MeetingCard } from '@/components/MeetingCard';
 import { Button, colors, Container, EmptyState, ErrorBanner, Icon, Loading } from '@/components/ui';
 import { accountStats, listMeetings } from '@/lib/api';
-import { useMeetingsChanged } from '@/lib/hooks';
+import { useLoadOnFocus, useMeetingsChanged } from '@/lib/hooks';
 import type { Meeting } from '@/lib/types';
 
 export default function MeetingsScreen() {
@@ -32,11 +32,7 @@ export default function MeetingsScreen() {
     }
   }, [debounced]);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  useLoadOnFocus(load);
   useMeetingsChanged(load);
 
   const onRefresh = async () => {

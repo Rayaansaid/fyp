@@ -1,13 +1,26 @@
-import { useState } from 'react';
-import { Modal, Pressable, ScrollView, Text, View } from 'react-native';
+import { router } from 'expo-router';
+import { useEffect, useRef, useState, type ComponentRef, type RefObject } from 'react';
+import { Linking, Modal, Pressable, ScrollView, Text, View } from 'react-native';
 
 import { formatTimestamp } from '@/lib/format';
-import type { NameCorrection, Segment, Summary } from '@/lib/types';
+import type { NameCorrection, SeekRequest, Segment, Summary, Topic } from '@/lib/types';
 import { AttendeeInput } from './AttendeeInput';
 import { initials, OwnerPicker } from './OwnerPicker';
 import { Button, Card, Chip, colors, Field, Icon, SectionTitle } from './ui';
 
-export function SummaryView({ summary }: { summary: Summary }) {
+export function SummaryView({
+  summary,
+  onChapter,
+  chapterLink,
+  chapterHint,
+}: {
+  summary: Summary;
+  /** Called with a chapter's start (seconds) when it is tapped. */
+  onChapter?: (at: number) => void;
+  /** A link that plays the original recording from a chapter's start, if the provider allows it. */
+  chapterLink?: (at: number) => string | null;
+  chapterHint?: string;
+}) {
   return (
     <View>
       <SectionTitle icon="reader-outline">Overview</SectionTitle>
@@ -48,23 +61,88 @@ export function SummaryView({ summary }: { summary: Summary }) {
         </>
       )}
 
-      {summary.topics.length > 0 && (
-        <>
-          <SectionTitle icon="list-outline">Topics discussed</SectionTitle>
-          <Card className="gap-4">
-            {summary.topics.map((t, i) => (
-              <View key={i} className="flex-row gap-3">
-                <Text className="w-5 text-sm font-semibold text-brand-600">{i + 1}</Text>
+      {summary.topics.length > 0 && <Chapters topics={summary.topics} onChapter={onChapter} chapterLink={chapterLink} hint={chapterHint} />}
+    </View>
+  );
+}
+
+/**
+ * The meeting's chapters, each with the moment it starts. Meetings whose transcript has no timestamps
+ * (some pasted transcripts) show the same list as numbered topics instead.
+ */
+function Chapters({
+  topics,
+  onChapter,
+  chapterLink,
+  hint,
+}: {
+  topics: Topic[];
+  onChapter?: (at: number) => void;
+  chapterLink?: (at: number) => string | null;
+  hint?: string;
+}) {
+  const timed = topics.some((t) => typeof t.start === 'number');
+
+  if (!timed) {
+    return (
+      <>
+        <SectionTitle icon="list-outline">Topics discussed</SectionTitle>
+        <Card className="gap-4">
+          {topics.map((t, i) => (
+            <View key={i} className="flex-row gap-3">
+              <Text className="w-5 text-sm font-semibold text-brand-600">{i + 1}</Text>
+              <View className="flex-1">
+                <Text className="text-[15px] font-semibold text-slate-900">{t.title}</Text>
+                {!!t.summary && <Text className="mt-0.5 text-sm leading-5 text-slate-600">{t.summary}</Text>}
+              </View>
+            </View>
+          ))}
+        </Card>
+      </>
+    );
+  }
+
+  return (
+    <>
+      <SectionTitle icon="bookmarks-outline">{`Chapters (${topics.length})`}</SectionTitle>
+      <Card className="py-1">
+        {topics.map((t, i) => {
+          const at = typeof t.start === 'number' ? t.start : null;
+          const link = at !== null ? (chapterLink?.(at) ?? null) : null;
+          return (
+            <View key={i} className={`flex-row items-start gap-1 ${i > 0 ? 'border-t border-slate-100' : ''}`}>
+              <Pressable
+                onPress={at !== null && onChapter ? () => onChapter(at) : undefined}
+                disabled={at === null || !onChapter}
+                className="-mx-2 flex-1 flex-row items-start gap-3 rounded-xl px-2 py-3 active:bg-slate-50"
+                accessibilityRole={onChapter && at !== null ? 'button' : undefined}
+                accessibilityLabel={at !== null ? `${t.title}, from ${formatTimestamp(at)}` : t.title}
+              >
+                <View className="mt-0.5 w-14 items-center rounded-md bg-brand-50 py-0.5">
+                  <Text className="text-xs font-semibold tabular-nums text-brand-700">{at !== null ? formatTimestamp(at) : '·'}</Text>
+                </View>
                 <View className="flex-1">
                   <Text className="text-[15px] font-semibold text-slate-900">{t.title}</Text>
                   {!!t.summary && <Text className="mt-0.5 text-sm leading-5 text-slate-600">{t.summary}</Text>}
                 </View>
-              </View>
-            ))}
-          </Card>
-        </>
-      )}
-    </View>
+              </Pressable>
+              {link && (
+                <Pressable
+                  onPress={() => Linking.openURL(link)}
+                  hitSlop={6}
+                  className="mt-2 rounded-lg p-1.5 active:bg-slate-100"
+                  accessibilityRole="link"
+                  accessibilityLabel={`Watch "${t.title}" in the original recording`}
+                >
+                  <Icon name="play-circle-outline" size={24} color={colors.brand} />
+                </Pressable>
+              )}
+            </View>
+          );
+        })}
+      </Card>
+      {hint && <Text className="mt-2 text-xs leading-5 text-slate-500">{hint}</Text>}
+    </>
   );
 }
 
@@ -75,7 +153,7 @@ export function NameCorrectionsBanner({ corrections }: { corrections: NameCorrec
     <View className="mt-4 flex-row gap-3 rounded-2xl border border-brand-100 bg-brand-50 p-3.5">
       <Icon name="sparkles" size={16} color={colors.brand} />
       <View className="flex-1">
-        <Text className="text-sm font-semibold text-brand-900">Names matched to your attendee list</Text>
+        <Text className="text-sm font-semibold text-brand-900">Names corrected automatically</Text>
         <View className="mt-2 flex-row flex-wrap gap-1.5">
           {corrections.map((c) => (
             <View key={`${c.from}>${c.to}`} className="flex-row items-center gap-1 rounded-full bg-white px-2.5 py-1">
@@ -96,13 +174,42 @@ export function TranscriptView({
   speakerMap,
   attendees,
   onAssignSpeaker,
+  focusAt,
+  scrollRef,
 }: {
   segments: Segment[];
   speakerMap: Record<string, string>;
   attendees: string[];
   onAssignSpeaker: (label: string, name: string | null) => void;
+  /** Scroll to and briefly highlight the turn being spoken at this moment (e.g. a chapter's start). */
+  focusAt?: SeekRequest | null;
+  /** The screen's ScrollView, which is scrolled to bring that turn into view. */
+  scrollRef?: RefObject<ComponentRef<typeof ScrollView> | null>;
 }) {
   const [picking, setPicking] = useState<string | null>(null);
+  const rows = useRef(new Map<number, ComponentRef<typeof View>>());
+  const [highlight, setHighlight] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!focusAt) return;
+    // The turn in progress at that moment: the last one that starts at or before it.
+    let target = 0;
+    segments.forEach((s, i) => {
+      if (s.start !== undefined && s.start <= focusAt.at + 0.5) target = i;
+    });
+    const show = setTimeout(() => {
+      setHighlight(target);
+      const row = rows.current.get(target);
+      const scroll = scrollRef?.current;
+      const content = scroll?.getInnerViewRef();
+      if (row && scroll && content) row.measureLayout(content, (_x, y) => scroll.scrollTo({ y: Math.max(0, y - 120), animated: true }));
+    }, 80);
+    const fade = setTimeout(() => setHighlight(null), 3200);
+    return () => {
+      clearTimeout(show);
+      clearTimeout(fade);
+    };
+  }, [focusAt, segments, scrollRef]);
   const labels = [...new Set(segments.map((s) => s.speaker).filter((s): s is string => !!s))];
   const display = (label?: string) => (label ? (speakerMap[label] ?? label) : null);
 
@@ -135,12 +242,29 @@ export function TranscriptView({
         </>
       )}
 
-      <SectionTitle icon="chatbubbles-outline">Transcript</SectionTitle>
-      <Card className="gap-4">
+      <SectionTitle
+        icon="chatbubbles-outline"
+        right={
+          <Pressable onPress={() => router.push({ pathname: '/names', params: { from: 'meeting' } })} hitSlop={6} accessibilityRole="link" className="flex-row items-center gap-1">
+            <Icon name="create-outline" size={13} color={colors.brand} />
+            <Text className="text-sm font-medium text-brand-600">Name spelled wrong?</Text>
+          </Pressable>
+        }
+      >
+        Transcript
+      </SectionTitle>
+      <Card className="gap-3">
         {segments.map((s, i) => {
           const who = display(s.speaker);
           return (
-            <View key={i} className="flex-row gap-3">
+            <View
+              key={i}
+              ref={(el) => {
+                if (el) rows.current.set(i, el);
+                else rows.current.delete(i);
+              }}
+              className={`-mx-2 flex-row gap-3 rounded-xl px-2 py-1 ${highlight === i ? 'bg-brand-50' : ''}`}
+            >
               {who ? (
                 <View className="h-8 w-8 items-center justify-center rounded-full bg-brand-100">
                   <Text className="text-[11px] font-bold text-brand-700">{initials(who)}</Text>

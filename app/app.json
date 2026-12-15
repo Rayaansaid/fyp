@@ -8,7 +8,8 @@
     "scheme": "minutely",
     "userInterfaceStyle": "light",
     "ios": {
-      "icon": "./assets/expo.icon"
+      "icon": "./assets/images/icon.png",
+      "supportsTablet": true
     },
     "android": {
       "adaptiveIcon": {
@@ -26,7 +27,8 @@
       "name": "Minutely",
       "shortName": "Minutely",
       "themeColor": "#4f46e5",
-      "backgroundColor": "#f8fafc"
+      "backgroundColor": "#f8fafc",
+      "description": "AI meeting summaries with action items, from any recording or transcript."
     },
     "plugins": [
       "expo-router",
@@ -35,7 +37,7 @@
         {
           "backgroundColor": "#4f46e5",
           "image": "./assets/images/splash-icon.png",
-          "imageWidth": 76
+          "imageWidth": 120
         }
       ],
       "expo-document-picker"

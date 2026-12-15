@@ -11,7 +11,7 @@ import {
   resolveSpeakers,
   soundsAlike,
 } from '../src/names.js';
-import { resolveTranscriptNames } from '../src/pipeline.js';
+import { resolveTranscriptNames, whisperPriming } from '../src/pipeline.js';
 
 const roster = buildRoster(['Rayaan Syed', 'Mustafa Othman', 'Zailan Arabee']);
 
@@ -114,5 +114,77 @@ describe('speakers and owners', () => {
 
   it('infers attendees from pasted speaker labels', () => {
     expect(inferAttendeesFromLabels(['Rayaan Syed', 'Speaker 2', 'rayaan syed', 'Mustafa'])).toEqual(['Rayaan Syed', 'Mustafa']);
+  });
+});
+
+describe('name list (known names and "heard as" spellings)', () => {
+  const known = [
+    { name: 'Soo Wei', aliases: ['Sui'] },
+    { name: 'Priya Nair', aliases: [] },
+    { name: 'Rayaan Syed', aliases: ['Ryan'] },
+  ];
+
+  it('replaces a "heard as" spelling with the full name, everywhere it is capitalised', () => {
+    const r = buildRoster(['Rayaan Syed'], known);
+    const { segments, corrections } = resolveTranscriptNames(
+      [
+        { start: 0, end: 4, text: "Sui will send the deck by Friday." },
+        { start: 4, end: 8, text: "Thanks Sui, and loop in Sui's manager." },
+      ],
+      r,
+    );
+    expect(segments.map((s) => s.text)).toEqual([
+      'Soo Wei will send the deck by Friday.',
+      "Thanks Soo Wei, and loop in Soo Wei's manager.",
+    ]);
+    expect(corrections).toEqual([{ from: 'Sui', to: 'Soo Wei', count: 3 }]);
+  });
+
+  it('leaves an alias alone where the transcript uses it as an ordinary lower-case word', () => {
+    const r = buildRoster([], known);
+    const fixes = computeNameCorrections('That ruling is sui generis. Sui agreed.', r);
+    expect(fixes.has('Sui')).toBe(false);
+  });
+
+  it('does not double a surname that follows an aliased first name', () => {
+    const r = buildRoster(['Rayaan Syed'], known);
+    const fixes = computeNameCorrections('Ryan Syed will book the room. Ryan, can you check?', r);
+    expect(applyNameCorrections('Ryan Syed will book the room. Ryan, can you check?', fixes).text).toBe(
+      'Rayaan Syed will book the room. Rayaan Syed, can you check?',
+    );
+  });
+
+  it('corrects close misspellings of name-list people who are not attendees', () => {
+    const r = buildRoster(['Rayaan Syed'], known);
+    const text = 'Priyah will review the survey. Thanks, Priyah.';
+    expect(applyNameCorrections(text, computeNameCorrections(text, r)).text).toBe('Priya will review the survey. Thanks, Priya.');
+  });
+
+  it('resolves owners and speaker labels through the name list', () => {
+    const r = buildRoster(['Rayaan Syed'], known);
+    expect(resolveOwner('Sui', r)).toBe('Soo Wei');
+    expect(resolveOwner('Priya', r)).toBe('Priya Nair');
+    expect(resolveSpeakers(['Sui', 'Speaker 2'], r)).toEqual({ Sui: 'Soo Wei' });
+  });
+
+  it('prefers attendees, and keeps an attendee tie ambiguous instead of guessing from the list', () => {
+    const tie = buildRoster(['Ali Hassan', 'Ali Rahman'], [{ name: 'Ali Tan' }]);
+    expect(resolveOwner('Ali', tie)).toBe('Ali'); // ambiguous between attendees: kept as heard
+    const one = buildRoster(['Ali Hassan'], [{ name: 'Ali Tan' }]);
+    expect(resolveOwner('Ali', one)).toBe('Ali Hassan');
+  });
+
+  it('gives an attendee the "heard as" spellings of their name-list entry', () => {
+    const r = buildRoster(['soo wei'], known);
+    expect(r.attendees[0]).toMatchObject({ name: 'soo wei', aliases: ['Sui'] });
+    expect(r.known.map((k) => k.name)).toEqual(['Priya Nair', 'Rayaan Syed']);
+  });
+
+  it('primes Whisper with attendees first, then other names from the list', () => {
+    expect(whisperPriming(['Rayaan Syed'], known)).toEqual({
+      initialPrompt: 'Meeting attendees: Rayaan Syed. Other people who may be mentioned: Soo Wei, Priya Nair.',
+      hotwords: 'Rayaan Syed Soo Wei Priya Nair',
+    });
+    expect(whisperPriming([], [])).toEqual({ initialPrompt: undefined, hotwords: undefined });
   });
 });

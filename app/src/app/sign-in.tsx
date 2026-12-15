@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
-import { Button, colors, ErrorBanner, Field, Icon } from '@/components/ui';
+import { Button, ErrorBanner, Field, Logo } from '@/components/ui';
 import { supabase } from '@/lib/supabase';
 
 export default function SignIn() {
@@ -33,8 +33,8 @@ export default function SignIn() {
         <ScrollView contentContainerClassName="flex-grow justify-center px-5 py-10" keyboardShouldPersistTaps="handled">
           <View className="w-full max-w-md self-center">
             <View className="mb-8 items-center">
-              <View className="mb-4 h-16 w-16 items-center justify-center rounded-2xl bg-brand-600">
-                <Icon name="document-text" size={30} color={colors.white} />
+              <View className="mb-4">
+                <Logo size={68} />
               </View>
               <Text className="text-3xl font-bold tracking-tight text-slate-900">Minutely</Text>
               <Text className="mt-2 text-center text-base leading-6 text-slate-500">

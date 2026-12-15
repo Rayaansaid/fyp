@@ -49,6 +49,20 @@ isOneToOne: false
       referencedColumns: ["id"]
     }
                   ]
+                },"known_names": {
+                  Row: {
+                    "aliases": (string)[],"created_at": string,"id": string,"name": string,"updated_at": string,"user_id": string
+                  }
+                  ComputedFields: never
+                  Insert: {
+                    "aliases"?: (string)[],"created_at"?: string,"id"?: string,"name": string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Update: {
+                    "aliases"?: (string)[],"created_at"?: string,"id"?: string,"name"?: string,"updated_at"?: string,"user_id"?: string
+                  }
+                  Relationships: [
+                    
+                  ]
                 },"meetings": {
                   Row: {
                     "attempts": number,"attendees": (string)[],"audio_filename": string | null,"audio_path": string | null,"autofill": (string)[],"claimed_at": string | null,"created_at": string,"error": string | null,"id": string,"input_text": string | null,"meeting_date": string,"processed_at": string | null,"processing_ms": number | null,"source": Database["public"]['Enums']["meeting_source"],"source_url": string | null,"stage_detail": string | null,"status": Database["public"]['Enums']["meeting_status"],"title": string,"updated_at": string,"user_id": string

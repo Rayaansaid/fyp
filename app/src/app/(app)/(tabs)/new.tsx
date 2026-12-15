@@ -1,5 +1,5 @@
 import * as DocumentPicker from 'expo-document-picker';
-import { router, useFocusEffect } from 'expo-router';
+import { router } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, Text, TextInput, View } from 'react-native';
 
@@ -7,6 +7,7 @@ import { AttendeeInput } from '@/components/AttendeeInput';
 import { Button, Card, Chip, colors, Container, ErrorBanner, Field, Icon, Segmented, type IconName } from '@/components/ui';
 import { createAudioMeeting, createLinkMeeting, createTranscriptMeeting, knownAttendees, readTextFile, type PickedFile } from '@/lib/api';
 import { detectSpeakers, parseDateInput, toDateInput } from '@/lib/format';
+import { useLoadOnFocus } from '@/lib/hooks';
 import { linkKind, type LinkKind } from '@/lib/links';
 
 type Mode = 'audio' | 'transcript' | 'link';
@@ -65,11 +66,10 @@ export default function NewMeetingScreen() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  useFocusEffect(
-    useCallback(() => {
-      knownAttendees().then(setSuggestions).catch(() => {});
-    }, []),
-  );
+  const loadSuggestions = useCallback(() => {
+    knownAttendees().then(setSuggestions).catch(() => {});
+  }, []);
+  useLoadOnFocus(loadSuggestions);
 
   const detected = useMemo(() => (mode === 'transcript' ? detectSpeakers(text) : []), [mode, text]);
   const kind = useMemo(() => linkKind(link), [link]);

@@ -8,20 +8,35 @@
  *      spelled close to an attendee name are rewritten to the attendee's spelling.
  *   3. Speaker labels and action-item owners are snapped to the canonical attendee entry.
  *
+ * The user's name list (table known_names) adds a second tier: people who come up often but are not
+ * on this meeting's attendee list. They are matched only when no attendee matches. Any person can
+ * also carry "heard as" spellings the user has seen ASR produce ("Sui" for "Soo Wei"); those are
+ * replaced exactly, because no spelling or sound similarity would connect them safely.
+ *
  * Matching combines Jaro-Winkler string similarity with Double Metaphone phonetic keys, so
  * "Ryan" ~ "Rayaan" (same sound) and "Osman" ~ "Othman" (close spelling) both resolve.
  */
 import { doubleMetaphone } from 'double-metaphone';
 
 export interface Attendee {
-  /** The name exactly as the user typed it in the attendee list. */
+  /** The name exactly as the user typed it in the attendee list (or name list). */
   name: string;
   /** Individual name words, e.g. ["Rayaan", "Syed"]. */
   parts: string[];
+  /** Spellings ASR produces for this person that should always become `name`, e.g. ["Sui"] for "Soo Wei". */
+  aliases: string[];
 }
 
 export interface Roster {
   attendees: Attendee[];
+  /** People from the user's name list who are not attendees of this meeting (second tier). */
+  known: Attendee[];
+}
+
+/** An entry of the user's name list. */
+export interface KnownName {
+  name: string;
+  aliases?: readonly string[] | null;
 }
 
 export interface NameMatch {
@@ -29,7 +44,7 @@ export interface NameMatch {
   /** The attendee name word that matched (used for in-text replacement). */
   part: string;
   score: number;
-  method: 'exact' | 'part' | 'fuzzy' | 'phonetic';
+  method: 'exact' | 'alias' | 'part' | 'fuzzy' | 'phonetic';
 }
 
 export interface NameCorrection {
@@ -142,18 +157,45 @@ function wordScore(token: string, part: string): { score: number; method: NameMa
 // Roster
 // ---------------------------------------------------------------------------
 
-export function buildRoster(names: readonly string[]): Roster {
+function cleanName(raw: string): string {
+  return raw.replace(/\s+/g, ' ').trim();
+}
+
+function person(name: string, aliases: readonly string[] = []): Attendee {
+  const own = normaliseName(name);
+  const cleaned = aliases.map(cleanName).filter((a) => normaliseName(a) && normaliseName(a) !== own);
+  return { name, parts: name.split(' ').filter((p) => /[A-Za-zÀ-ɏ]/.test(p)), aliases: [...new Set(cleaned)] };
+}
+
+/**
+ * Build the roster for one meeting: its attendees, plus the user's name list as a second tier.
+ * A name-list entry that is also an attendee lends its "heard as" spellings to that attendee.
+ */
+export function buildRoster(names: readonly string[], knownNames: readonly KnownName[] = []): Roster {
+  const aliasesByKey = new Map<string, readonly string[]>();
+  for (const k of knownNames) aliasesByKey.set(normaliseName(k.name), k.aliases ?? []);
+
   const seen = new Set<string>();
   const attendees: Attendee[] = [];
   for (const raw of names) {
-    const name = raw.replace(/\s+/g, ' ').trim();
+    const name = cleanName(raw);
     const key = normaliseName(name);
     if (!key || seen.has(key)) continue;
     seen.add(key);
-    attendees.push({ name, parts: name.split(' ').filter((p) => /[A-Za-zÀ-ɏ]/.test(p)) });
+    attendees.push(person(name, aliasesByKey.get(key)));
   }
-  return { attendees };
+  const known: Attendee[] = [];
+  for (const k of knownNames) {
+    const name = cleanName(k.name);
+    const key = normaliseName(name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    known.push(person(name, k.aliases ?? []));
+  }
+  return { attendees, known };
 }
+
+const everyone = (roster: Roster) => [...roster.attendees, ...roster.known];
 
 export function isGenericSpeakerLabel(label: string): boolean {
   return GENERIC_SPEAKER.test(label.trim());
@@ -164,16 +206,31 @@ export function isGenericSpeakerLabel(label: string): boolean {
  * to an attendee. Returns null when nothing is close enough or the match is ambiguous.
  */
 export function resolveName(raw: string | null | undefined, roster: Roster): NameMatch | null {
-  if (!raw || !roster.attendees.length) return null;
+  if (!raw) return null;
   const q = normaliseName(raw);
   if (!q) return null;
+  const people = everyone(roster);
 
-  // 1. Exact full-name match always wins.
-  const exact = roster.attendees.find((a) => normaliseName(a.name) === q);
+  // 1. Exact full-name match always wins (attendees before the name list).
+  const exact = people.find((a) => normaliseName(a.name) === q);
   if (exact) return { attendee: exact, part: exact.parts[0] ?? exact.name, score: 1, method: 'exact' };
 
+  // 2. A spelling the user said this person gets transcribed as.
+  const aliased = people.find((a) => a.aliases.some((alias) => normaliseName(alias) === q));
+  if (aliased) return { attendee: aliased, part: aliased.name, score: 1, method: 'alias' };
+
+  // 3. Fuzzy / phonetic: attendees first; the name list only when no attendee is close at all.
+  //    (Two attendees equally close, e.g. two "Ali"s, is ambiguous: the name list is not consulted.)
+  const first = fuzzyMatch(q, roster.attendees);
+  if (first !== undefined) return first;
+  return fuzzyMatch(q, roster.known) ?? null;
+}
+
+/** Best match among `people`; null when ambiguous; undefined when nobody is close enough. */
+function fuzzyMatch(q: string, people: readonly Attendee[]): NameMatch | null | undefined {
+  if (!people.length) return undefined;
   const tokens = q.split(' ');
-  const scored = roster.attendees.map((attendee) => {
+  const scored = people.map((attendee) => {
     let best: { score: number; part: string; method: NameMatch['method'] } = { score: 0, part: '', method: 'fuzzy' };
     // Whole string vs whole name (handles "Mustafa Osman" vs "Mustafa Othman").
     const full = jaroWinkler(q, normaliseName(attendee.name));
@@ -191,7 +248,7 @@ export function resolveName(raw: string | null | undefined, roster: Roster): Nam
 
   scored.sort((x, y) => y.score - x.score);
   const [top, runnerUp] = scored;
-  if (!top || top.score < ACCEPT) return null;
+  if (!top || top.score < ACCEPT) return undefined;
   if (runnerUp && top.score - runnerUp.score < MARGIN) return null; // e.g. two attendees called "Ali"
   return { attendee: top.attendee, part: top.part, score: Number(top.score.toFixed(3)), method: top.method };
 }
@@ -199,6 +256,32 @@ export function resolveName(raw: string | null | undefined, roster: Roster): Nam
 // ---------------------------------------------------------------------------
 // Transcript text correction
 // ---------------------------------------------------------------------------
+
+/**
+ * Exact "heard as" spellings from the roster, e.g. "Sui" -> "Soo Wei". Only capitalised occurrences
+ * count, and an alias that also appears in lower case in this text is an ordinary word here and is left
+ * alone. "Ryan Syed" -> "Rayaan Syed" is added too, so a surname already present is not doubled.
+ */
+function aliasCorrections(text: string, roster: Roster): Map<string, string> {
+  const fixes = new Map<string, string>();
+  for (const p of everyone(roster)) {
+    for (const alias of p.aliases) {
+      const forms = new Set<string>();
+      let ordinaryWord = false;
+      for (const m of text.matchAll(new RegExp(`\\b${escapeRegExp(alias)}\\b`, 'gi'))) {
+        if (m[0] === m[0].toLowerCase()) ordinaryWord = true;
+        else if (/^\p{Lu}/u.test(m[0])) forms.add(m[0]);
+      }
+      if (ordinaryWord) continue;
+      const rest = p.parts.slice(1).join(' ');
+      for (const form of forms) {
+        fixes.set(form, p.name);
+        if (rest) fixes.set(`${form} ${rest}`, p.name);
+      }
+    }
+  }
+  return fixes;
+}
 
 const CAPITALISED_WORD = /\b[A-Z][A-Za-zÀ-ɏ]+\b/g;
 
@@ -219,16 +302,20 @@ function onlySentenceInitial(text: string, word: string): boolean {
  * Returns phrase -> replacement, longest phrases first.
  */
 export function computeNameCorrections(text: string, roster: Roster): Map<string, string> {
-  const fixes = new Map<string, string>();
-  if (!roster.attendees.length || !text) return fixes;
+  if (!text) return new Map();
+  const people = everyone(roster);
+  if (!people.length) return new Map();
 
-  const canonicalParts = new Set(roster.attendees.flatMap((a) => a.parts));
+  // Pass 0: the user's own "heard as" spellings.
+  const fixes = aliasCorrections(text, roster);
+
+  const canonicalParts = new Set(people.flatMap((a) => a.parts));
   const lowercaseWords = new Set(text.match(/\b[a-z][a-z']+\b/g) ?? []);
   const candidates = new Set(text.match(CAPITALISED_WORD) ?? []);
 
   // Pass 1: single words ("Ryan" -> "Rayaan").
   for (const word of candidates) {
-    if (canonicalParts.has(word) || word.length < 3) continue;
+    if (fixes.has(word) || canonicalParts.has(word) || word.length < 3) continue;
     const lower = word.toLowerCase();
     if (COMMON_WORDS.has(lower) || lowercaseWords.has(lower)) continue; // an ordinary word here
     if (onlySentenceInitial(text, word)) continue;
@@ -238,7 +325,7 @@ export function computeNameCorrections(text: string, roster: Roster): Map<string
 
   // Pass 2: surname after a (corrected) first name ("Mustafa Osman" -> "Mustafa Othman").
   const corrected = applyNameCorrections(text, fixes).text;
-  for (const a of roster.attendees) {
+  for (const a of people) {
     for (let i = 0; i < a.parts.length - 1; i++) {
       const first = a.parts[i]!;
       const next = a.parts[i + 1]!;
@@ -264,8 +351,9 @@ export function applyNameCorrections(
   const phrases = [...fixes.keys()].sort((x, y) => y.length - x.length);
   const re = new RegExp(`\\b(${phrases.map(escapeRegExp).join('|')})\\b`, 'g');
   const out = text.replace(re, (m) => {
-    counts.set(m, (counts.get(m) ?? 0) + 1);
-    return fixes.get(m) ?? m;
+    const to = fixes.get(m) ?? m;
+    if (to !== m) counts.set(m, (counts.get(m) ?? 0) + 1); // identity entries only protect a phrase
+    return to;
   });
   const corrections = [...counts].map(([from, count]) => ({ from, to: fixes.get(from)!, count }));
   return { text: out, corrections };

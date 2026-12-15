@@ -1,9 +1,14 @@
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { Tabs } from 'expo-router/js-tabs';
 import type { ComponentProps } from 'react';
-import type { ColorValue } from 'react-native';
+import { Platform, useWindowDimensions, type ColorValue } from 'react-native';
 
+import { ScreenHeader } from '@/components/ScreenHeader';
+import { Sidebar } from '@/components/Sidebar';
 import { colors } from '@/components/ui';
+
+/** From this width the bottom tab bar becomes a sidebar (desktop browsers, tablets in landscape). */
+const SIDEBAR_MIN_WIDTH = 900;
 
 type IconName = ComponentProps<typeof Ionicons>['name'];
 
@@ -18,15 +23,18 @@ const icon = (name: IconName) => {
 };
 
 export default function TabsLayout() {
+  const wide = useWindowDimensions().width >= SIDEBAR_MIN_WIDTH;
   return (
     <Tabs
+      tabBar={wide ? (props) => <Sidebar {...props} /> : undefined}
       screenOptions={{
+        tabBarPosition: wide ? 'left' : 'bottom',
         tabBarActiveTintColor: colors.brand,
         tabBarInactiveTintColor: colors.faint,
-        tabBarStyle: { borderTopColor: colors.border, backgroundColor: colors.white },
-        headerStyle: { backgroundColor: colors.bg },
-        headerShadowVisible: false,
-        headerTitleStyle: { color: colors.ink, fontWeight: '700', fontSize: 20 },
+        // On web the default bar is too short for icon + label and the label gets clipped.
+        tabBarStyle: [{ borderTopColor: colors.border, backgroundColor: colors.white }, Platform.OS === 'web' && { height: 64 }],
+        tabBarLabelStyle: { fontSize: 11, lineHeight: 14, fontWeight: '500' },
+        header: ({ options }) => <ScreenHeader title={options.title} />,
         sceneStyle: { backgroundColor: colors.bg },
       }}
     >

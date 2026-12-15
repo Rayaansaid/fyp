@@ -3,11 +3,15 @@ import { Platform } from 'react-native';
 
 import { placeholderTitle } from './links';
 import { RECORDINGS_BUCKET, supabase } from './supabase';
-import type { ActionItem, ActionItemWithMeeting, Meeting, MeetingDetail, Summary, Transcript } from './types';
+import type { ActionItem, ActionItemWithMeeting, KnownName, Meeting, MeetingDetail, Summary, Transcript } from './types';
+
+const NETWORK_ERROR = /failed to fetch|networkerror|network request failed|load failed/i;
 
 /** Throw on error. On success Supabase returns data (null only for maybeSingle / writes without select). */
 function check<T>(res: { data: T | null; error: { message: string } | null }): T {
-  if (res.error) throw new Error(res.error.message);
+  if (res.error) {
+    throw new Error(NETWORK_ERROR.test(res.error.message) ? "Can't reach the server. Check your connection and try again." : res.error.message);
+  }
   return res.data as T;
 }
 
@@ -165,11 +169,18 @@ export async function recordingUrl(path: string): Promise<string | null> {
 }
 
 /** Names used in previous meetings, most frequent first — powers attendee autocomplete. */
+/** Names to suggest as attendees: the user's name list first, then past attendees by frequency. */
 export async function knownAttendees(): Promise<string[]> {
-  const rows = check(await supabase.from('meetings').select('attendees').limit(500));
+  const [meetings, names] = await Promise.all([
+    supabase.from('meetings').select('attendees').limit(500),
+    supabase.from('known_names').select('name').order('name'),
+  ]);
+  const listed = check(names).map((n) => n.name);
   const counts = new Map<string, number>();
-  for (const r of rows) for (const a of r.attendees ?? []) counts.set(a, (counts.get(a) ?? 0) + 1);
-  return [...counts].sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  for (const r of check(meetings)) for (const a of r.attendees ?? []) counts.set(a, (counts.get(a) ?? 0) + 1);
+  const seen = new Set(listed.map((n) => n.toLowerCase()));
+  const past = [...counts].sort((a, b) => b[1] - a[1]).map(([n]) => n);
+  return [...listed, ...past.filter((n) => !seen.has(n.toLowerCase()))];
 }
 
 export async function updateSpeakerMap(transcriptId: string, speakerMap: Record<string, string>) {
@@ -200,10 +211,37 @@ export async function deleteActionItem(id: string) {
 }
 
 export async function accountStats() {
-  const [meetings, open, done] = await Promise.all([
+  const [meetings, open, done, names] = await Promise.all([
     supabase.from('meetings').select('id', { count: 'exact', head: true }),
     supabase.from('action_items').select('id', { count: 'exact', head: true }).eq('done', false),
     supabase.from('action_items').select('id', { count: 'exact', head: true }).eq('done', true),
+    supabase.from('known_names').select('id', { count: 'exact', head: true }),
   ]);
-  return { meetings: meetings.count ?? 0, openActions: open.count ?? 0, doneActions: done.count ?? 0 };
+  return { meetings: meetings.count ?? 0, openActions: open.count ?? 0, doneActions: done.count ?? 0, names: names.count ?? 0 };
+}
+
+// ---------------------------------------------------------------------------
+// Name list (people who come up often, and how the transcript tends to misspell them)
+// ---------------------------------------------------------------------------
+
+/** Like check(), but explains the unique-name rule instead of showing a Postgres error. */
+function checkName<T>(res: { data: T | null; error: { message: string; code?: string } | null }, name: string): T {
+  if (res.error?.code === '23505') throw new Error(`${name} is already on your name list.`);
+  return check(res);
+}
+
+export async function listKnownNames(): Promise<KnownName[]> {
+  return check(await supabase.from('known_names').select('*').order('name'));
+}
+
+export async function addKnownName(name: string, aliases: string[]): Promise<KnownName> {
+  return checkName(await supabase.from('known_names').insert({ name, aliases }).select().single(), name);
+}
+
+export async function updateKnownName(id: string, name: string, aliases: string[]): Promise<KnownName> {
+  return checkName(await supabase.from('known_names').update({ name, aliases }).eq('id', id).select().single(), name);
+}
+
+export async function deleteKnownName(id: string): Promise<void> {
+  check(await supabase.from('known_names').delete().eq('id', id));
 }

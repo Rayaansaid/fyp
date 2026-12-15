@@ -1,10 +1,10 @@
-import { useFocusEffect } from 'expo-router';
 import { useCallback, useMemo, useState } from 'react';
 import { RefreshControl, ScrollView, Text, View } from 'react-native';
 
 import { ActionItemRow } from '@/components/ActionItemRow';
 import { Card, Chip, colors, Container, EmptyState, ErrorBanner, Loading, Segmented } from '@/components/ui';
 import { listActionItems } from '@/lib/api';
+import { useLoadOnFocus } from '@/lib/hooks';
 import type { ActionItemWithMeeting } from '@/lib/types';
 
 type Filter = 'open' | 'done' | 'all';
@@ -25,11 +25,7 @@ export default function ActionsScreen() {
     }
   }, []);
 
-  useFocusEffect(
-    useCallback(() => {
-      load();
-    }, [load]),
-  );
+  useLoadOnFocus(load);
 
   const owners = useMemo(() => {
     const counts = new Map<string, number>();

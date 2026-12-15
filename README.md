@@ -53,14 +53,16 @@ Meeting records are usually incomplete: manual notes are inconsistent, raw trans
 | Create a meeting from a **link**: Fathom public share links, Google Drive, Dropbox, or any direct audio/video URL | same; `worker/src/links.ts` |
 | Self-hosted speech-to-text with Whisper (audio never goes to a third-party transcription API) | `whisper/app.py` |
 | **Attendee name resolution**: misheard names ("Ryan") are corrected to the attendee list ("Rayaan Syed") across transcript, speakers and action-item owners | `worker/src/names.ts` |
+| **Chapters**: each summary splits the meeting into time-stamped chapters; tapping one plays the embedded recording from that moment (direct video/audio links) or opens the transcript there, and Fathom meetings get a button that opens Fathom at that time (§10.3) | `worker/src/summarise.ts` (`anchorChapters`), `app/src/components/MeetingSections.tsx` |
+| **Name list**: each user keeps a list of people who come up often, with the wrong spellings the transcript produces for them ("Sui" → "Soo Wei"); it is applied to every meeting, even when those people are not attendees (§9.5) | `app/src/app/(app)/names.tsx`, `supabase/migrations/20261216000000_known_names.sql` |
 | **Action-item-driven summarisation** with DeepSeek (map-reduce over topic sections) | `worker/src/summarise.ts` |
 | Structured output: overview, key points, decisions (with supporting quotes), topics, action items (description, owner, due, quote) | `supabase/migrations/20261212000000_init.sql` |
-| Live processing progress (Queued → Transcribe/Fetch → Summarise → Ready) via Supabase Realtime, with polling fallback | `app/src/lib/hooks.ts`, `app/src/components/ProcessingCard.tsx` |
+| A "Getting your meeting ready" screen while a meeting is processed, with a plain-language progress line (*Starting processing…* → *Almost done…*) that follows the worker live via Supabase Realtime (polling fallback) and switches to the result by itself | `app/src/lib/progress.ts`, `app/src/components/ProcessingScreen.tsx`, `app/src/lib/hooks.ts` |
 | Cross-meeting **Action items** board: tick done, filter Open/Done/All, filter by owner, reassign owner, see source quote | `app/src/app/(app)/(tabs)/actions.tsx` |
 | **Search** across titles, attendees, transcripts, summaries and action items (PostgreSQL full-text search) | `search_meetings()` in the init migration |
 | Transcript view with timestamps, speaker list and manual "Who is this?" speaker assignment | `app/src/components/MeetingSections.tsx` |
 | Edit title/attendees, re-run summary, retry failed jobs, re-transcribe / re-fetch, delete meeting (cascades to all data and the recording) | `app/src/app/(app)/meeting/[id].tsx` |
-| Account page with statistics and a plain-language data/privacy statement | `app/src/app/(app)/(tabs)/account.tsx` |
+| Account page with statistics, the name list entry and sign out | `app/src/app/(app)/(tabs)/account.tsx` |
 | Runs on web, Android and iOS from one codebase (Expo) | `app/` |
 
 ---
@@ -77,12 +79,12 @@ Meeting records are usually incomplete: manual notes are inconsistent, raw trans
 | Survey Q8: low cost ranked #2 (mean 2.29); "make it free" | Self-hosted Whisper (zero marginal cost per hour of audio) + DeepSeek Flash pricing; an offline `mock` LLM mode needs no API key at all. |
 | Survey Q8: searchable record ranked #3 (mean 3.00) | `search_meetings()` RPC: full-text (`to_tsvector('english', …)`, GIN index on transcripts) plus `ILIKE` on titles, attendees and action items. |
 | Survey Q8: speaker-attributed summaries ranked #4 (mean 3.46) | Speaker labels kept in segments; mapped to attendees automatically or by hand; owners attributed. |
-| Survey open comment: *"Please make sure it detects names properly"*; IR §4.2 | A three-layer name-resolution system (§9) using Jaro-Winkler + Double Metaphone, with a visible "Names matched to your attendee list" banner. |
+| Survey open comment: *"Please make sure it detects names properly"*; IR §4.2 | A three-layer name-resolution system (§9) using Jaro-Winkler + Double Metaphone, with a visible "Names corrected automatically" banner, plus a per-user name list with "heard as" spellings for names no similarity measure can recover (§9.5). |
 | Gap in similar systems: none accept a recording/transcript captured after the fact as a first-class workflow (IR §2.2.7) | Upload, paste and link are the **only** entry points; no live bot. No cap on the number of past meetings processed. |
 | Privacy concern (IR §2.1.5) | Audio is transcribed locally; only transcript text goes to the LLM; private storage bucket; Row Level Security on every table. |
 | Risk: DeepSeek pricing/availability change (IR §3.1.4, §4.2) | LLM client speaks the generic OpenAI-compatible chat-completions protocol; switching provider is a change of `LLM_BASE_URL` / `LLM_MODEL` in `.env`. |
 | Risk: Whisper too slow without GPU (IR §3.1.4) | Service tries CUDA float16 first and falls back to CPU int8 automatically; model size configurable (`WHISPER_MODEL`). |
-| Development order in IR §3.1.3 (auth & data models → upload & Whisper → summarisation → record management → polish/PWA) | Matches the code structure: schema/RLS migration, worker pipeline, summariser, app screens. PWA packaging is the unfinished part (§19). |
+| Development order in IR §3.1.3 (auth & data models → upload & Whisper → summarisation → record management → polish/PWA) | Matches the code structure: schema/RLS migration, worker pipeline, summariser, app screens. The last stage, PWA packaging, is in `app/public/` and `app/scripts/` (§13.4). |
 
 ---
 
@@ -226,7 +228,8 @@ Development hardware (IR §2.3.1): Lenovo Legion 5, AMD Ryzen 7 260, NVIDIA RTX 
 │   └── migrations/
 │       ├── 20261212000000_init.sql            schema, RLS, grants, queue + search functions, storage, realtime
 │       ├── 20261212010000_link_source_enum.sql  adds meeting_source 'link'
-│       └── 20261212010100_link_source.sql       source_url + autofill columns, updated claim function
+│       ├── 20261212010100_link_source.sql       source_url + autofill columns, updated claim function
+│       └── 20261216000000_known_names.sql       per-user name list ("heard as" spellings), RLS + column grants
 ├── whisper/
 │   ├── app.py                        FastAPI transcription service (166 lines)
 │   ├── requirements.txt
@@ -239,37 +242,47 @@ Development hardware (IR §2.3.1): Lenovo Legion 5, AMD Ryzen 7 260, NVIDIA RTX 
 │   │   ├── whisper.ts                Whisper HTTP client
 │   │   ├── links.ts                  Fathom / Drive / Dropbox / direct-media fetching + SSRF guard
 │   │   ├── transcript.ts             transcript parser (plain, timestamped, VTT/SRT, Teams/Otter) + renderer
-│   │   ├── names.ts                  attendee name resolution (Jaro-Winkler + Double Metaphone)
+│   │   ├── names.ts                  name resolution: attendees + name list (Jaro-Winkler, Double Metaphone, aliases)
 │   │   ├── summarise.ts              prompts, chunking, map-reduce, zod schemas, retries, fallback merge
 │   │   ├── llm.ts                    OpenAI-compatible client with backoff; mock client switch
 │   │   ├── mock-llm.ts               offline heuristic "LLM" for tests and key-less demos
 │   │   └── database.types.ts         generated Supabase types
-│   ├── test/                         Vitest suites (42 tests, see §16)
+│   ├── test/                         Vitest suites (55 tests, see §16)
 │   ├── Dockerfile                    multi-stage node:20-slim build
 │   └── package.json
 └── app/
-    ├── app.json                      Expo config (name "Minutely", scheme, icons, web manifest fields)
+    ├── app.json                      Expo config (name "Minutely", scheme, icons, splash, web fields)
     ├── tailwind.config.js            brand palette (indigo #4f46e5)
     ├── .env.example                  EXPO_PUBLIC_SUPABASE_URL / _ANON_KEY
+    ├── assets/images/                app icon, Android adaptive icon layers, splash mark, favicon
+    ├── public/                       copied into the web build: index.html template, manifest.json,
+    │                                 PWA icons (192, 512, maskable, apple-touch)
+    ├── scripts/
+    │   ├── pwa.mjs                   post-export step: checks manifest, writes dist/sw.js, registers it
+    │   ├── sw.js                     service-worker template (app-shell precache, offline start)
+    │   └── serve-web.mjs             local preview of the production build with SPA fallback
     └── src/
         ├── app/                      Expo Router routes (each file = screen)
         │   ├── _layout.tsx           root stack, auth gate (Stack.Protected)
         │   ├── sign-in.tsx
         │   └── (app)/
         │       ├── _layout.tsx
-        │       ├── (tabs)/_layout.tsx  bottom tabs: Meetings, New, Actions, Account
+        │       ├── (tabs)/_layout.tsx  tabs: bottom bar on phones, sidebar on wide screens
         │       ├── (tabs)/index.tsx    meeting list + search
         │       ├── (tabs)/new.tsx      new meeting (Upload / Paste text / Link)
         │       ├── (tabs)/actions.tsx  cross-meeting action items
-        │       ├── (tabs)/account.tsx  profile, stats, privacy statement, sign out
-        │       └── meeting/[id].tsx    meeting detail
+        │       ├── (tabs)/account.tsx  profile, stats, name list entry, sign out
+        │       ├── meeting/[id].tsx    meeting detail
+        │       └── names.tsx           name list (people who come up often, "heard as" spellings)
         ├── components/               ActionItemRow, AttendeeInput, MeetingCard, MeetingSections,
-        │                             OwnerPicker, ProcessingCard, ui (design-system primitives)
-        └── lib/                      api.ts (all data access), auth.tsx, hooks.ts (realtime),
-                                      supabase.ts, links.ts, format.ts, types.ts, database.types.ts
+        │                             OwnerPicker, ProcessingScreen, ScreenHeader, Sidebar,
+        │                             ui (design-system primitives and Logo)
+        └── lib/                      api.ts (all data access), auth.tsx, hooks.ts (realtime, focus
+                                      loading), pwa.ts (install prompt, online state), supabase.ts,
+                                      links.ts, format.ts, types.ts, database.types.ts
 ```
 
-Size (hand-written code, excluding generated types and lockfiles): worker ≈ 1,840 lines, worker tests ≈ 380, app ≈ 2,410, Whisper service 166, SQL migrations ≈ 350.
+Size (hand-written code, excluding generated types and lockfiles): worker ≈ 1,840 lines, worker tests ≈ 380, app ≈ 2,640 plus ≈ 220 for the PWA build scripts, Whisper service 166, SQL migrations ≈ 350.
 
 ---
 
@@ -287,6 +300,7 @@ erDiagram
   SUMMARIES ||--o{ ACTION_ITEMS : contains
   MEETINGS ||--o{ ACTION_ITEMS : "denormalised FK"
   MEETINGS ||--o| STORAGE_OBJECT : "audio_path"
+  AUTH_USERS ||--o{ KNOWN_NAMES : keeps
 
   MEETINGS {
     uuid id PK
@@ -328,7 +342,7 @@ erDiagram
     text overview
     jsonb key_points "string[]"
     jsonb decisions "[{text,quote}]"
-    jsonb topics "[{title,summary}]"
+    jsonb topics "chapters: [{title,summary,start}]"
     text model
     int chunk_count
     int prompt_tokens
@@ -348,9 +362,15 @@ erDiagram
     timestamptz done_at "set by trigger"
     int position
   }
+  KNOWN_NAMES {
+    uuid id PK
+    uuid user_id FK "default auth.uid()"
+    text name "1..100 chars, unique per user (case-insensitive)"
+    text_arr aliases "heard-as spellings, <=20"
+  }
 ```
 
-Every table also has `created_at`; `meetings` and `transcripts` have `updated_at`, maintained by the `set_updated_at()` trigger. All foreign keys use `ON DELETE CASCADE`, so deleting a meeting removes its transcript, summary and action items (the app separately deletes the stored recording).
+Every table also has `created_at`; `meetings`, `transcripts` and `known_names` have `updated_at`, maintained by the `set_updated_at()` trigger. All foreign keys use `ON DELETE CASCADE`, so deleting a meeting removes its transcript, summary and action items (the app separately deletes the stored recording).
 
 ### 6.2 Design notes
 
@@ -359,6 +379,7 @@ Every table also has `created_at`; `meetings` and `transcripts` have `updated_at
 - **Raw and corrected text are both kept** (`raw_text` vs `text`, `owner_raw` vs `owner`), so the name-resolution step is auditable and reversible.
 - **JSONB** holds the semi-structured parts (segments, key points, decisions, topics, speaker map), while action items, which users edit and track individually, get their own relational table (IR §2.3.2 rationale: relational integrity where needed, flexibility where useful).
 - `done_at` is maintained by the `set_done_at()` trigger whenever `done` changes.
+- **`known_names` is per user, not per meeting.** It holds the user's name list (§9.5); a unique index on `(user_id, lower(btrim(name)))` stops the same person being added twice with different capitalisation. The worker reads it with the service-role key when it processes one of that user's meetings.
 - Indexes: `meetings_user_date_idx (user_id, meeting_date desc)`, GIN `to_tsvector('english', text)` on transcripts, `action_items_user_idx (user_id, done, created_at desc)`, `action_items_meeting_idx (meeting_id, position)`.
 
 ### 6.3 Database functions (RPC)
@@ -458,6 +479,8 @@ The worker's client (`worker/src/whisper.ts`) uses an undici `Agent` with header
 2. **Correct the transcript text deterministically.** Capitalised words that sound like, or are spelled close to, an attendee name part are rewritten to that attendee's spelling. A second pass fixes surnames after a corrected first name ("Mustafa Osman" → "Mustafa Othman").
 3. **Snap labels and owners.** Speaker labels and LLM-produced action-item owners are mapped to the canonical attendee entry.
 
+The user's **name list** (§9.5) extends all three layers to people who come up often but are not on a given meeting's attendee list.
+
 ### 9.1 Matching algorithm
 
 - **Normalisation:** Unicode NFKD, diacritics removed, lower-cased, non-letters stripped.
@@ -481,7 +504,19 @@ The worker's client (`worker/src/whisper.ts`) uses an undici `Agent` with header
 
 ### 9.4 Transparency in the UI
 
-`transcripts.name_corrections` (`[{from, to, count}]`) drives the **"Names matched to your attendee list"** banner on the meeting screen (e.g. ~~Ryan~~ → **Rayaan** ×3), and each action item whose owner was snapped shows a chip *heard "Ryan"*.
+`transcripts.name_corrections` (`[{from, to, count}]`) drives the **"Names corrected automatically"** banner on the meeting screen (e.g. ~~Ryan~~ → **Rayaan** ×3), and each action item whose owner was snapped shows a chip *heard "Ryan"*.
+
+### 9.5 Name list (people who come up often)
+
+Some names cannot be recovered by similarity at all. "Soo Wei" transcribed as "Sui" is an example: Jaro-Winkler between "sui" and "soo"/"wei" is at most 0.60, and Double Metaphone reduces "Sui", "Soo" and "Soowei" to the same one-letter key "S", far too coarse to accept. People also come up in meetings they are not attending ("send it to Soo Wei"), so the attendee list alone does not cover them. Each user therefore keeps a **name list** (table `known_names`, screen *Account → Name list*): a name plus optional **"also heard as"** spellings.
+
+| Layer | How the name list is used |
+|---|---|
+| 1. Whisper priming | After the attendees, up to 40 names in total go into `hotwords` and the initial prompt (*"Meeting attendees: …. Other people who may be mentioned: …."*), built by `whisperPriming()` in `pipeline.ts`. |
+| 2. Text correction | First, every capitalised occurrence of a "heard as" spelling is replaced by the full name ("Sui" → "Soo Wei", "Sui's" → "Soo Wei's"). If the spelling also occurs in lower case in the same transcript ("sui generis"), it is an ordinary word there and is left alone. Replacing "Ryan" with "Rayaan Syed" also maps "Ryan Syed" → "Rayaan Syed", so a surname already present is not doubled. Then the usual fuzzy/phonetic pass (§9.1, §9.2) runs over attendees **and** name-list people. |
+| 3. Speakers and owners | A speaker label or LLM owner equal to a "heard as" spelling resolves to that person; otherwise fuzzy matching is tried against attendees first and against the name list only when **no attendee is close**. Two attendees equally close (two "Ali"s) stays ambiguous and does not fall through to a third "Ali" on the list. |
+
+A name-list entry that is also an attendee simply gives that attendee its "heard as" spellings. Corrections from the list appear in the same banner and owner chips as attendee corrections. The list applies to meetings processed after it changes; **Regenerate** re-runs name resolution on an existing meeting's stored transcript, so an old meeting can be fixed without transcribing it again. The transcript tab links to the list (*"Name spelled wrong?"*) for exactly that case.
 
 ---
 
@@ -493,13 +528,15 @@ The worker's client (`worker/src/whisper.ts`) uses an undici `Agent` with header
 transcript lines ──chunk (≤24,000 chars, 2-line overlap)──► chunk 1 … chunk n
         │                                                    │
         │            MAP (≤3 in parallel), one call per chunk ▼
-        │      { sections: [ {title, summary, key_points, decisions[], action_items[]} ],
+        │      { sections: [ {title, summary, start, key_points, decisions[], action_items[]} ],
         │        speaker_identities: [ {label, name, evidence} ] }
         ▼
      REDUCE (one call over all sections, in order)
-        { overview, key_points (3–10), decisions, action_items (deduped, order of first mention), topics }
+        { overview, key_points (3–10), decisions, action_items (deduped, order of first mention), topics = chapters }
         │
-        └── if REDUCE fails twice → deterministic merge (concatenate + dedupe) so the job still completes
+        ├── if REDUCE fails twice → deterministic merge (concatenate + dedupe) so the job still completes
+        ▼
+     ANCHOR (no model call): each chapter's start ("12:30") → seconds of a real transcript line
 ```
 
 ### 10.1 Prompting
@@ -508,7 +545,7 @@ transcript lines ──chunk (≤24,000 chars, 2-line overlap)──► chunk 1 
 - **Transcript rendering:** each segment becomes `[m:ss] Speaker Name: text`, using the speaker map so the model sees resolved names.
 - **Attendee line:** "Attendees (canonical spellings — always write people's names exactly like this): …", or a note that none were given.
 - **Map prompt** asks for 1–6 topic sections per chunk, and for each action item: imperative self-contained `description`, `owner` spelled as in the attendee list or `null`, `due` exactly as stated ("Friday", "end of next week"), and a short verbatim `quote`. Attribution rules are explicit: *commitments ("I'll send the deck") belong to the speaker; requests ("Ryan, can you check X?") belong to the person asked; group tasks with no clear owner get `null`.* It also asks for `speaker_identities` for generic labels only when confident.
-- **Reduce prompt** merges sections from overlapping parts, deduplicates decisions and tasks (keeping the most specific owner/due), keeps first-mention order, and must not drop distinct tasks.
+- **Reduce prompt** merges sections from overlapping parts, deduplicates decisions and tasks (keeping the most specific owner/due), keeps first-mention order, and must not drop distinct tasks. It also returns the meeting's **chapters** (`topics`) in chronological order, usually 3–12, each with the `start` of the first section it covers.
 
 ### 10.2 Robustness
 
@@ -521,7 +558,22 @@ transcript lines ──chunk (≤24,000 chars, 2-line overlap)──► chunk 1 
 | Reduce fallback | Deterministic merge of section outputs if the reduce stage fails. |
 | Usage accounting | Prompt/completion tokens, model name and chunk count are stored on the summary row (useful for cost analysis in the evaluation). |
 | Provider independence | Any OpenAI-compatible endpoint works by setting `LLM_BASE_URL`/`LLM_MODEL`. The DeepSeek-specific `thinking` field is only sent when `LLM_THINKING` is set. |
+| Chapter times checked | The model's chapter times are never trusted as-is: `anchorChapters()` keeps only real timestamps and snaps each to the nearest transcript line (§10.3). |
 | Offline mode | `LLM_PROVIDER=mock` uses `mock-llm.ts`, a keyword/regex heuristic that returns the same JSON shapes (decision cues like "agreed", action cues like "I'll", "can you", due-date phrases like "by Friday"). Used by tests and for demos without an API key; its overview is prefixed "[Offline mock summary]". |
+
+### 10.3 Chapters
+
+Every transcript line the model sees starts with its timestamp (`[12:30] Priya Nair: …`). The map prompt asks for the `start` of each topic section, copied from the first line of that section; the reduce prompt merges sections into chapters and keeps the start of the first section in each. `anchorChapters()` then turns these strings into seconds: a value that is not a timestamp, or lies after the last line of the transcript, becomes `null`; any other value is **snapped to the nearest real transcript line**, so a chapter always points at something that was said. When every chapter has a start they are sorted by time. Transcripts without timestamps (some pasted text) get chapters without times, which the app shows as numbered "Topics discussed". Chapters are stored in `summaries.topics` as `[{title, summary, start}]`, so no schema change was needed. Meetings summarised before this feature get chapters when the user presses **Regenerate**.
+
+In the app the Summary tab lists **Chapters (n)** with each start time. Tapping a chapter:
+
+| Recording | What happens |
+|---|---|
+| Direct video/audio link or Dropbox (web) | The page's `<video>`/`<audio>` player jumps to that moment, starts playing and scrolls into view. |
+| Fathom | The Transcript tab opens at that moment, with the turn highlighted. A play button next to each chapter opens Fathom's share page at the same time (`?timestamp=<seconds>`): Fathom's embeddable player ignores start-time parameters and accepts no commands from the page around it, so the embedded copy cannot be moved. |
+| Uploaded audio, pasted transcript, Google Drive, and all meetings on Android/iOS | The Transcript tab opens at that moment, with the turn highlighted. |
+
+Measured on real processing (DeepSeek): a 35-minute timestamped test transcript with four subjects produced four chapters starting exactly where each subject begins (0:05, 9:40, 19:40, 28:50); a 1 h 41 min Fathom meeting produced six chapters in time order, all within the recording.
 
 ---
 
@@ -552,6 +604,17 @@ Words like `Note:`, `Action:`, `Agenda:`, `Summary:` are not mistaken for speake
 - **Autofill**: title/date the user left blank are filled from Fathom metadata or the file name; once the user edits the title or date by hand, autofill is cleared so the worker never overwrites manual input.
 - The app shows a live hint per link type as the user types (`app/src/lib/links.ts`).
 
+**Playback in the app.** A meeting added from a link shows the original recording on its page, above the summary (`recordingEmbed()` in `app/src/lib/links.ts`, `components/RecordingPlayer.web.tsx`). The recording is streamed from where it already lives; Minutely does not store a copy.
+
+| Link | Player |
+|---|---|
+| Fathom share link | Fathom's embeddable player, `fathom.video/embed/<token>`, in an iframe. This is the URL Fathom's own oEmbed endpoint returns; the share page itself sends `X-Frame-Options: SAMEORIGIN` and cannot be framed. The poster uses Fathom's thumbnail (`/share/<token>/thumbnail`). |
+| Google Drive | Drive's preview player, `drive.google.com/file/d/<id>/preview`, in an iframe (the file must be shared as "Anyone with the link"). |
+| Dropbox | The browser's own `<video>`/`<audio>` element, with the link rewritten to `raw=1` so Dropbox returns the file instead of its preview page. |
+| Direct audio/video file | `<video>` for video files, `<audio>` for audio files (chosen by file extension). |
+
+Chapters (§10.3) can move the `<video>`/`<audio>` players to a chapter's start; the iframe players cannot be controlled from the page, so Fathom chapters open Fathom at that time instead. Iframe players load only when the user presses play (a poster with a play button is shown until then), so opening a meeting does not load Fathom's or Google's scripts. If the browser cannot play a file (unsupported format such as MKV, expired link), the player is replaced by "This recording can't play here" with an *Open original* button. On Android/iOS the poster opens the recording in the provider's app or the browser, since the app does not include a WebView or video module.
+
 **SSRF protection** (the worker, not the browser, fetches links, so a link must not be able to reach internal services such as Supabase or Whisper):
 - Only `http:`/`https:`; `localhost`, `*.localhost` and literal private IPs rejected up front.
 - A custom DNS `lookup` on the undici agent refuses to connect if **any** resolved address is private (blocks DNS rebinding): IPv4 `0/8, 10/8, 100.64/10, 127/8, 169.254/16` (incl. cloud metadata), `172.16/12, 192.0.0/24, 192.168/16, 198.18/15, 224/4, 240/4`; IPv6 `::, ::1, fc00::/7, fe80::/10, ff00::/8` (IPv4-mapped IPv6 checked against the IPv4 rules).
@@ -569,12 +632,13 @@ Words like `Note:`, `Action:`, `Agenda:`, `Summary:` are not mistaken for speake
 Root Stack (auth gate via Stack.Protected)
 ├── sign-in                    (shown when signed out)
 └── (app) Stack                (shown when signed in)
-    ├── (tabs) Bottom tabs
+    ├── (tabs) Tabs            (bottom tab bar on phones; left sidebar from 900 px wide)
     │   ├── Meetings   index.tsx    list + search + open-action-items banner
     │   ├── New        new.tsx      Upload | Paste text | Link
     │   ├── Actions    actions.tsx  cross-meeting action items
-    │   └── Account    account.tsx  stats, privacy, sign out
-    └── meeting/[id]               detail: Actions | Summary | Transcript tabs
+    │   └── Account    account.tsx  stats, name list, sign out
+    ├── meeting/[id]               detail: Actions | Summary | Transcript tabs
+    └── names                      name list (from Account, or "Name spelled wrong?" in a transcript)
 ```
 
 ### 13.2 Screens
@@ -582,21 +646,69 @@ Root Stack (auth gate via Stack.Protected)
 - **Sign in / Create account**: email + password (min 6 characters, email format check); session persisted in `localStorage` on web and `AsyncStorage` on native; on native, tokens are auto-refreshed only while the app is in the foreground. Email confirmation is disabled in the local Supabase config.
 - **Meetings**: newest first; debounced (300 ms) search box calling `search_meetings`; banner with the number of open action items linking to the Actions tab; pull-to-refresh; auto-refresh on any change to the user's meetings via Realtime (debounced 400 ms); empty states for "no meetings" and "no matches".
 - **New meeting**: segmented control for the three input modes; document picker for audio (`audio/*`, MP4, WebM, QuickTime, MKV) and text (`.txt`, `.vtt`, `.srt`); title auto-filled from the file name; date with Today/Yesterday chips; word count for pasted text; **attendee chips** with autocomplete from names used in past meetings, and "Speakers found in transcript" suggestions with *Add all*; link-type hints; an explanation that names will be matched automatically. On submit the recording is uploaded first and the meeting row inserted; if the insert fails the orphaned upload is removed. The user is taken straight to the meeting screen to watch progress.
-- **Meeting detail**: title, date, source (Recording / Transcript / Fathom link / Link), duration, "Open original" for links, attendee chips.
-  - While processing: a **stepper** (Queued → Transcribe/Fetch → Summarise → Ready; the transcribe step is hidden for pasted transcripts) plus the live `stage_detail` line, and a note on where audio is processed.
+- **Meeting detail**: title, date, source (Recording / Transcript / Fathom link / Link), duration, "Open original" for links, attendee chips. For meetings added from a link, the **original recording is embedded** under the header (Fathom or Google Drive player, or the browser's video/audio player for Dropbox and direct files; see §12), so the user can watch the meeting next to its summary.
+  - While processing: the meeting is replaced by a full-screen **"Getting your meeting ready"** view (dots circling a ring, in the style of a system-update screen). Beneath it, one line follows the worker's real progress in plain language and fades in as it changes: *Starting processing…* → *Fetching your meeting…* / *Opening your recording…* → *Listening to the recording…* → *Reading through the conversation…* → *Picking out decisions and action items…* (long meetings: *Going through the meeting, part 2 of 4…*) → *Almost done…*. Steps that can run long add a follow-up line (*"Still listening. Longer recordings take a few minutes…"* after 25 s), and a retry shows *"Taking a little longer than usual…"*. The mapping from the worker's technical `stage_detail` to these lines is `processingPhase()` in `app/src/lib/progress.ts`; the line updates through the same Realtime subscription, and the page swaps to the result as soon as the meeting is ready. In the meetings list, a meeting being processed shows a single **Processing** badge.
   - On failure: the error message, **Retry**, and **Re-transcribe** (audio) or **Fetch again** (link).
-  - When ready: the name-corrections banner and three tabs. **Actions is the default tab** (action-items-first, IR §2.1.4). Summary shows Overview, Decisions (with quotes), Key points, Topics. Transcript shows a speaker table where each label can be assigned to an attendee ("Who is this?"), then timestamped, selectable turns with initials avatars.
+  - When ready: the name-corrections banner and three tabs. **Actions is the default tab** (action-items-first, IR §2.1.4). Summary shows Overview, Decisions (with quotes), Key points and **Chapters** with start times; tapping a chapter plays the recording from there or opens the transcript at that moment, with the turn highlighted (§10.3). Transcript shows a speaker table where each label can be assigned to an attendee ("Who is this?"), then timestamped, selectable turns with initials avatars, and a *Name spelled wrong?* link to the name list.
   - Footer: transcription engine, summarising model, total processing time.
   - **Edit** (header button): title and attendees; if attendees changed, *Save & re-run summary* re-applies name resolution and regenerates (with a warning that ticks will be cleared). **Regenerate** and **Delete** (with confirmation) buttons.
 - **Action items**: every item across all meetings; Open (with count) / Done / All filter; owner filter chips with open counts; tap the checkbox to complete (optimistic update with rollback on error); tap the text to reveal the source quote; tap the owner chip to reassign (attendee picker); link back to the originating meeting with a relative date ("Yesterday", "Monday").
-- **Account**: initials avatar, email, member-since date; counts of meetings, open and completed actions; a "Your data" privacy statement; sign out with confirmation.
+- **Name list**: add a person's name and, optionally, the spellings the transcript gets wrong ("also heard as", comma-separated); edit or remove entries inline. Duplicate names (ignoring case and spacing) are refused with a clear message. Changes apply to future processing; the screen explains that *Regenerate* fixes an existing meeting (§9.5).
+- **Account**: initials avatar, email, member-since date; counts of meetings, open and completed actions; a **Name list** row showing how many names are on the list; an **Install Minutely** card when the browser allows installing the PWA; sign out with confirmation.
+- **Layout**: every screen uses one header component (`ScreenHeader`) whose title, back link ("‹ Meetings") and actions line up with the centred content column (max 768 px). On screens 900 px or wider the tab bar becomes a sidebar with the Minutely logo, so the web build reads as a desktop app rather than a stretched phone layout. When the browser goes offline, the header shows a "You're offline" notice.
 
 ### 13.3 Client data access and live updates
 
 - All queries go through `app/src/lib/api.ts` with the user's JWT; RLS scopes every result to the user's own rows, so the client contains no authorisation logic of its own.
 - `useMeetingWatcher` subscribes to Realtime `UPDATE`s for one meeting and also polls every 3 s while it is processing (covers networks where WebSockets are blocked). When the status settles, the full detail is reloaded.
+- Tab screens load through `useLoadOnFocus`: on mount, whenever the query changes (search), and when the user returns to the tab. Relying on focus events alone left the first screen on its spinner after sign-in, because Expo Router mounts the tabs without a focus event when the auth guard switches stacks.
 - Cross-platform helpers for confirm/alert dialogs (`window.confirm` on web, `Alert.alert` on native).
 - Design system in `components/ui.tsx` (Button, Card, Chip, Checkbox, Segmented, Field, EmptyState, ErrorBanner, Loading, StatusBadge); indigo brand palette in `tailwind.config.js`; accessibility labels on icon-only controls and inputs.
+
+### 13.4 Progressive web app (installable web build)
+
+The web build is an installable PWA (IR §2.3.6), produced by `npm run build:web` in `app/`:
+
+1. `expo export -p web` bundles the app as a single-page app into `app/dist/` and copies `app/public/` into it: the HTML template (`index.html`, with the manifest link, Apple touch icon and a branded loading placeholder shown until the bundle mounts) and `manifest.json`.
+2. `scripts/pwa.mjs` then checks that the manifest and every icon it lists are present (192 px and 512 px are required for installation), writes `dist/sw.js` from `scripts/sw.js`, and adds the service-worker registration to `dist/index.html`.
+
+| Part | Behaviour |
+|---|---|
+| Manifest | Name, short name, description, `display: standalone`, theme colour `#4f46e5`, background `#f8fafc`, icons 192/512 plus a maskable 512 (safe-zone padded for Android launchers), shortcuts to *New meeting* and *Action items*. |
+| Icons | Indigo tile with a white summary page and an amber sparkle, used for the PWA, favicon, iOS/Android app icon, Android adaptive layers (foreground, background, monochrome) and splash. |
+| Precache | At install the service worker caches the app shell: `index.html`, JS/CSS bundles, icon fonts and icons (≈ 40 files, ≈ 2.3 MB). The cache name includes a build id hashed from those files, so each new build replaces the old cache. |
+| Navigations | Network-first. A new deployment is picked up on the next launch; with no network, or on a host without an SPA rewrite rule, the cached `index.html` is served so deep links such as `/meeting/<id>` still open. |
+| Build files | Cache-first (their file names are content-hashed). |
+| Meeting data | Requests to Supabase (API, Storage, Realtime) are cross-origin and are not intercepted, so meeting content is never written to the service-worker cache. |
+| Development | Only the production build registers the service worker; `expo start` never does, so development never serves stale cached code. |
+| Install prompt | `lib/pwa.ts` keeps the browser's `beforeinstallprompt` event so the Account screen can show an **Install** button; `useOnline()` drives the offline notice. |
+
+`npm run serve:web` previews the build at http://localhost:8090 with the same SPA fallback a host needs (service workers require HTTPS or `localhost`). Checked in Microsoft Edge (Chromium) with the DevTools protocol: no installability errors, the service worker controls the page, deep links load, and an offline relaunch opens the app shell and shows the offline notice.
+
+### 13.5 Screenshots
+
+`docs/screenshots/` holds screenshots of the running app as it appears on a laptop (web build in Microsoft Edge, 1440 × 900 window at 2×, so images are 2880 px wide; demo account with sample meetings). Long pages are captured whole, so some images are taller than 900 px.
+
+| File | Shows |
+|---|---|
+| `01-sign-in.png` | Sign-in screen |
+| `02-meetings.png` | Meetings list with sidebar navigation, open-action banner and a meeting still processing |
+| `03-search.png` | Full-text search ("Priya") across titles, attendees and summaries |
+| `04-meeting-actions.png` | Meeting detail, Actions tab: name-matching banner (Ryan→Rayaan, Ayesha→Aisha), "heard …" owner chips, done and unassigned items |
+| `05-meeting-summary.png` | Summary tab: overview, decisions with quotes, key points, chapters with start times |
+| `06-owner-picker.png` | Reassigning an action item owner |
+| `07-transcript-speakers.png` | Transcript tab: speaker mapping ("Speaker 2" → Priya Nair, "Who is this?") and timestamped turns |
+| `08-fathom-meeting.png` | Meeting imported from a Fathom share link, with the embedded Fathom player (poster shown before play) |
+| `09-processing.png` | "Getting your meeting ready" screen with its live progress line ("Going through the meeting, part 3 of 3…") |
+| `10-edit-meeting.png` | Edit meeting dialog: adding an attendee, with *Save & re-run summary* to apply it to names, speakers and owners |
+| `11-action-items.png` | Action items across all meetings, with a source quote expanded |
+| `12-action-items-owner.png` | Action items filtered by owner |
+| `13-new-upload.png` | New meeting: audio upload with attendees |
+| `14-new-paste.png` | New meeting: pasted transcript with speakers detected |
+| `15-new-link.png` | New meeting: Fathom link recognised |
+| `16-account.png` | Account: stats, name list row, sign out |
+| `17-name-list.png` | Name list: people who come up often, with "heard as" spellings (Soo Wei ← "Sui") |
+| `18-chapter-jump.png` | After tapping the chapter "Scope and budget": the transcript at 0:41 with that turn highlighted |
 
 ---
 
@@ -604,14 +716,16 @@ Root Stack (auth gate via Stack.Protected)
 
 | Concern | Control |
 |---|---|
-| Tenant isolation | Row Level Security on `meetings`, `transcripts`, `summaries`, `action_items`: users can only `SELECT`/`UPDATE`/`DELETE` rows where `user_id = auth.uid()`. Storage policies restrict recordings to the caller's own folder. |
-| Integrity of pipeline state | **Column-level grants**: clients may insert only user-facing meeting fields (title, date, source, audio path/filename, input text, attendees, source URL, autofill) and must insert with `status = 'queued'`; they may update only title, date, attendees, autofill; on transcripts only `speaker_map`; on action items only description, owner, due, done. Summaries are read-only to clients. Status, attempts, errors and outputs can only be written by the worker. |
+| Tenant isolation | Row Level Security on `meetings`, `transcripts`, `summaries`, `action_items`, `known_names`: users can only `SELECT`/`UPDATE`/`DELETE` rows where `user_id = auth.uid()`. Storage policies restrict recordings to the caller's own folder. |
+| Integrity of pipeline state | **Column-level grants**: clients may insert only user-facing meeting fields (title, date, source, audio path/filename, input text, attendees, source URL, autofill) and must insert with `status = 'queued'`; they may update only title, date, attendees, autofill; on transcripts only `speaker_map`; on action items only description, owner, due, done; on the name list only name and aliases (ownership always comes from `auth.uid()`). Summaries are read-only to clients. Status, attempts, errors and outputs can only be written by the worker. |
 | Privileged operations | The worker uses the service-role key (bypasses RLS) and is the only caller allowed to execute `claim_next_meeting()`. `requeue_meeting()` checks ownership explicitly. `search_meetings()` runs as invoker so RLS applies. |
 | Secrets | `LLM_API_KEY` and `SUPABASE_SERVICE_ROLE_KEY` live only in the root `.env` (git-ignored) used by the worker. The app only receives the public anon key (`EXPO_PUBLIC_*`). |
-| Audio privacy (IR §2.1.5) | Recordings are stored in a private bucket and transcribed on the self-hosted Whisper server; they are never sent to a third-party transcription service. Only transcript **text** is sent to the DeepSeek API. This is stated to users on the Account screen and in the processing card. |
+| Audio privacy (IR §2.1.5) | Recordings are stored in a private bucket and transcribed on the self-hosted Whisper server; they are never sent to a third-party transcription service. Only transcript **text** is sent to the DeepSeek API. |
 | SSRF via meeting links | DNS-level private-address guard, per-redirect checks, size and time limits (§12). |
 | Input limits | Title 1–200 chars; URL ≤ 2,048 chars and must start with `http(s)://`; uploads ≤ 500 MB at the bucket, the Whisper service and the link fetcher. |
 | Data deletion | Deleting a meeting removes its recording, transcript, summary and action items (cascade). |
+| Embedded players | Fathom/Google Drive iframes load only after the user presses play; before that the page fetches only Fathom's thumbnail image. Linked recordings are streamed from their original host and not copied into Minutely's storage. |
+| Offline cache (PWA) | The service worker caches only the app's own static files. Supabase requests are cross-origin and bypass it, so no meeting data is stored in the browser cache (§13.4). |
 
 Not yet in place for a production deployment (see §19): consent capture for recorded participants, a data-retention policy, rate limiting, and email verification.
 
@@ -632,14 +746,14 @@ Not yet in place for a production deployment (see §19): consent capture for rec
 
 ### 16.1 Automated unit tests (worker)
 
-Run with `cd worker && npm test`. **Result at the time of writing: 4 test files, 42 tests, all passing** (Vitest 4.1.12, ~1.5 s). `npm run typecheck` passes for both `worker/` and `app/`.
+Run with `cd worker && npm test`. **Result at the time of writing: 4 test files, 55 tests, all passing** (Vitest 4.1.12, ~1.5 s). `npm run typecheck` passes for both `worker/` and `app/`.
 
 | Suite | Tests | What is verified |
 |---|---|---|
-| `test/names.test.ts` | 16 | Jaro-Winkler behaviour; phonetic similarity; "Ryan" → "Rayaan Syed"; exact, first-name, surname and case-variant matches; misspelled full names; unrelated names rejected; refusal to guess between two attendees with the same first name; no roster → null; transcript correction ("Ryan" → "Rayaan" ×2, "Mustafa Osman" → "Mustafa Othman"); ordinary words ("Run", "Rain") left alone; correct/unrelated names ("Brian") untouched; one correction table across segments; speaker label mapping skipping generic labels; generic label detection; owner snapping; attendee inference from pasted labels. |
+| `test/names.test.ts` | 24 | Jaro-Winkler behaviour; phonetic similarity; "Ryan" → "Rayaan Syed"; exact, first-name, surname and case-variant matches; misspelled full names; unrelated names rejected; refusal to guess between two attendees with the same first name; no roster → null; transcript correction ("Ryan" → "Rayaan" ×2, "Mustafa Osman" → "Mustafa Othman"); ordinary words ("Run", "Rain") left alone; correct/unrelated names ("Brian") untouched; one correction table across segments; speaker label mapping skipping generic labels; generic label detection; owner snapping; attendee inference from pasted labels. Name list: "heard as" spelling replaced everywhere it is capitalised ("Sui" → "Soo Wei" ×3, including "Sui's"); left alone where the same word is used in lower case ("sui generis"); no doubled surname ("Ryan Syed" → "Rayaan Syed"); close misspelling of a non-attendee corrected ("Priyah" → "Priya"); owners and speaker labels resolved through the list; attendees preferred and an attendee tie kept ambiguous; attendee inherits its list entry's spellings; Whisper priming text. |
 | `test/links.test.ts` | 13 | Fathom share-link recognition; Inertia `data-page` parsing; pages without payload rejected; transcript turns with speakers/timestamps and merging; fallback to plain `Name: text`; HTML entity decoding; Google Drive/Dropbox direct-download rewriting; IPv4/IPv6 private-address classification; loopback/private hosts refused; hostnames that only resolve to private IPs refused at the DNS level; media download with redirects when private hosts are allowed; clear errors for web pages, missing files and oversize files; non-http links and private Fathom call links rejected. |
 | `test/transcript.test.ts` | 8 | Timestamp parsing/formatting; `Name: text` with turn merging; timestamped lines; WebVTT with voice tags; Teams/Otter headers; prose without labels; `Note:`/`Action:` not treated as speakers; rendering with the speaker map. |
-| `test/summarise.test.ts` | 5 | Chunking keeps short transcripts whole; long transcripts split with overlap, never losing a line, every chunk within the size limit; end-to-end summarisation with the mock LLM yields an overview, the "March 14" decision, owners "Rayaan Syed" and "Zailan", and due "Friday"; recovery from a malformed (non-JSON) model reply by asking again (exactly 3 calls: bad map → map retry → reduce); empty transcript rejected. |
+| `test/summarise.test.ts` | 10 | Chunking keeps short transcripts whole; long transcripts split with overlap, never losing a line, every chunk within the size limit; end-to-end summarisation with the mock LLM yields an overview, the "March 14" decision, owners "Rayaan Syed" and "Zailan", and due "Friday"; recovery from a malformed (non-JSON) model reply by asking again (exactly 3 calls: bad map → map retry → reduce); empty transcript rejected. Chapters: start times taken from a timestamped transcript ("[0:05]" → 5 s) and none for a transcript without timestamps; `anchorChapters` snaps "12:31" to the 12:30 line, reads `h:mm:ss` and bracketed times, sorts chapters by time, drops times past the end of the meeting and values that are not timestamps (keeping the given order), and gives no times when the transcript has none. |
 
 The LLM is replaced by the deterministic `mock` provider and a "flaky" stub in these tests, so they run offline and are repeatable.
 
@@ -670,7 +784,7 @@ No automated UI/component tests for the app, no integration tests against a runn
 |---|---|---|
 | 1. Speech-to-text pipeline using automated transcription | **Implemented** | `whisper/app.py`, `worker/src/whisper.ts`, `pipeline.ts` |
 | 2. AI summarisation module: key points, decisions, action items | **Implemented** | `worker/src/summarise.ts`, `llm.ts`; `summaries` and `action_items` tables |
-| 3. Web-based UI: upload/paste, view summaries, manage records across sessions | **Implemented** (runs in the browser via Expo web, and on Android/iOS); installable PWA packaging incomplete (§19) | `app/` |
+| 3. Web-based UI: upload/paste, view summaries, manage records across sessions | **Implemented**: installable PWA in the browser (offline start, desktop layout), and Android/iOS via Expo | `app/` (§13) |
 | 4. Evaluate accuracy and usefulness with target users (satisfaction, time saved, completeness) | **Evaluation support built in** | The IR survey gives a tester pool (23 "yes", 8 "maybe"; IR §3.3). The system records data the evaluation can use: `processing_ms`, `prompt_tokens`/`completion_tokens`, `name_corrections`, `owner_raw` vs `owner`, `done`/`done_at`. |
 
 | IR deliverable (§1.6.4) | Status |
@@ -679,7 +793,7 @@ No automated UI/component tests for the app, no integration tests against a runn
 | Speech-to-text transcription | Done (self-hosted Whisper) |
 | AI-generated summary (key points, decisions, action items) | Done (plus topics, quotes, owners, due dates) |
 | Meeting record management (view, revisit, manage past meetings) | Done (list, search, edit, regenerate, delete, cross-meeting action board) |
-| Web-based interface | Done (Expo web); PWA install script missing |
+| Web-based interface | Done (installable PWA built from the Expo app, §13.4) |
 
 ---
 
@@ -692,25 +806,23 @@ No automated UI/component tests for the app, no integration tests against a runn
 | Whisper implementation | "Self-hosted Whisper" (IR §2.3.5) | **faster-whisper** (CTranslate2) with VAD, GPU→CPU fallback | Same Whisper weights, faster and lighter than the reference implementation; good fit for an 8 GB GPU. |
 | LLM model | DeepSeek V4 Flash (IR §2.3.5) | DeepSeek Flash model via `LLM_MODEL` (default `deepseek-flash`; `.env.example` notes "DeepSeek V4.1 Flash"); JSON mode, temperature 0.2 | As planned; model id is configuration, so later DeepSeek versions or other providers need no code change. |
 | Summarisation design | Action-item-first (IR §2.1.4) | Map-reduce with per-section action-item extraction, verbatim quotes, schema validation | Implements the Golia & Kalita approach; quotes make every task and decision traceable to the transcript. |
-| Name accuracy | Raised as a risk (IR §4.2) | Three-layer name resolution with phonetic + fuzzy matching and visible corrections | Direct response to the survey comment and to known ASR weaknesses with names. |
+| Name accuracy | Raised as a risk (IR §4.2) | Three-layer name resolution with phonetic + fuzzy matching and visible corrections, plus a per-user name list with "heard as" spellings | Direct response to the survey comment and to known ASR weaknesses with names. |
 | Inputs | Upload audio or paste transcript (IR §1.5) | Upload, paste, **and links** (Fathom share, Google Drive, Dropbox, direct media) | Fathom was the most common existing tool among respondents; links keep the "after the fact, no bot" principle. |
 | Speaker diarisation | Out of scope beyond what the API gives (IR §1.5) | Whisper gives none; speakers come from transcripts/Fathom, LLM identification of generic labels, or manual assignment | Keeps within scope while still supporting speaker-attributed output. |
-| Delivery | PWA (IR §2.3.6) | Expo app running on web, Android and iOS; `app.json` has web name, theme colour and favicon; `npm run build:web` references `scripts/pwa.mjs`, which is **not in the repository** | PWA packaging is the outstanding item of the final "polish & PWA" stage (IR §3.1.3). |
-| Testing | Mentioned as possibly partial (IR §1.5.1) | 42 unit tests on the worker's core logic, offline mock LLM, synthetic audio sample | Focus on the logic most likely to be wrong (names, parsing, link safety, LLM output handling). |
+| Delivery | PWA (IR §2.3.6) | One Expo codebase delivered as an installable PWA (manifest, service worker, offline start, sidebar layout on desktop) and as Android/iOS apps | Meets the PWA goal while keeping native builds possible; the service worker is hand-written (≈ 70 lines with comments) rather than generated by Workbox so its caching rules can be read and justified, in particular that meeting data is never cached. |
+| Testing | Mentioned as possibly partial (IR §1.5.1) | 55 unit tests on the worker's core logic, offline mock LLM, synthetic audio sample | Focus on the logic most likely to be wrong (names, parsing, link safety, LLM output handling). |
 
 ---
 
 ## 19. Limitations and known gaps
 
-1. **PWA build incomplete**: `app/package.json` script `build:web` calls `node scripts/pwa.mjs`, but `app/scripts/` is empty, so that script fails after `expo export` succeeds. No service worker or install manifest generation is in the repo yet.
-2. **No speaker diarisation for audio.** Whisper output has no speaker labels; uploaded recordings produce unlabelled segments unless the user assigns speakers. Action-item owners for audio rely on names mentioned in speech.
-3. **Single language per deployment** (`WHISPER_LANGUAGE`, default `en`); no multilingual meetings (as scoped in IR §1.5).
-4. **Fathom integration reads a public share page**, not a published API; a Fathom format change can break it (the user then gets a message to paste the transcript instead).
-5. **One Whisper inference at a time** per service instance (GPU lock); throughput scales by adding instances, which the compose file does not yet do.
-6. **Local development deployment only**: Supabase runs via the CLI on the developer machine; auth email confirmation is disabled; no rate limiting, consent capture or retention policy (IR §2.1.5 notes these are required before real-team rollout).
-7. **Transcript text is sent to an external LLM API** (DeepSeek). Audio stays local, but meeting content in text form leaves the host.
-8. **No automated tests for the app UI**, and no integration tests across the running stack.
-9. `app/README.md` is still the Expo template README (it mentions a `reset-project` script that no longer exists); this root README is the authoritative documentation.
+1. **No speaker diarisation for audio.** Whisper output has no speaker labels; uploaded recordings produce unlabelled segments unless the user assigns speakers. Action-item owners for audio rely on names mentioned in speech.
+2. **Single language per deployment** (`WHISPER_LANGUAGE`, default `en`); no multilingual meetings (as scoped in IR §1.5).
+3. **Fathom integration reads a public share page**, not a published API; a Fathom format change can break it (the user then gets a message to paste the transcript instead).
+4. **One Whisper inference at a time** per service instance (GPU lock); throughput scales by adding instances, which the compose file does not yet do.
+5. **Local development deployment only**: Supabase runs via the CLI on the developer machine; auth email confirmation is disabled; no rate limiting, consent capture or retention policy (IR §2.1.5 notes these are required before real-team rollout).
+6. **Transcript text is sent to an external LLM API** (DeepSeek). Audio stays local, but meeting content in text form leaves the host.
+7. **No automated tests for the app UI**, and no integration tests across the running stack.
 
 ---
 
@@ -719,7 +831,8 @@ No automated UI/component tests for the app, no integration tests against a runn
 - Larger-scale evaluation with corporate and freelance testers (IR §4.2), including speaker/name attribution accuracy specifically.
 - Quantitative evaluation: WER on recorded meetings; precision/recall of extracted action items and decisions against human-written minutes (e.g. on the AMI corpus used by Golia & Kalita); compare against a second LLM provider to validate the DeepSeek fallback (IR §4.2).
 - Speaker diarisation for audio (e.g. pyannote) feeding the existing speaker map.
-- Finish PWA packaging (manifest + service worker) and deploy (hosted Supabase or a production self-hosted stack).
+- Public deployment: hosted Supabase or a production self-hosted stack, and HTTPS hosting for the PWA with an SPA rewrite rule.
+- Web push notifications when a long recording finishes processing.
 - Export minutes (PDF/Markdown/email) and share links; calendar or task-tool integration (e.g. push action items to Notion/Jira); due-date parsing into real dates with reminders.
 - Consent workflow and configurable retention; per-user rate limits.
 - Multi-language transcription and summaries.
@@ -730,7 +843,7 @@ No automated UI/component tests for the app, no integration tests against a runn
 
 ### 21.1 Prerequisites
 
-- Node.js ≥ 20.12 and npm
+- Node.js and npm. The Expo SDK 58 CLI asks for Node.js ≥ 22.13 (on 20.x it prints a warning but still runs); the worker alone needs ≥ 20.12.
 - Docker Desktop (for Supabase and Whisper). For GPU transcription: an NVIDIA GPU with the NVIDIA Container Toolkit (WSL2 on Windows). Without a GPU, Whisper falls back to CPU automatically; remove the `deploy.resources` block in `docker-compose.yml` if Docker refuses to start without a GPU.
 - A DeepSeek API key (or any OpenAI-compatible endpoint), or use `LLM_PROVIDER=mock` to run without one.
 - Optional: ffmpeg (only to regenerate the sample audio).
@@ -756,11 +869,14 @@ cd worker && npm install && npm run dev
 
 # 5. Start the app
 cd app && npm install && npm run web      # or: npm run android / npm run ios / npx expo start
+
+# 6. (Optional) Build and preview the installable PWA
+cd app && npm run build:web && npm run serve:web   # http://localhost:8090
 ```
 
 Then open the app (web: http://localhost:8081), create an account, and add a meeting. To try name resolution, upload `samples/sync-meeting.m4a` with attendees `Rayaan Syed, Mustafa`.
 
-Local service ports: Supabase API 54321, Postgres 54322, Supabase Studio 54323, local mail catcher 54324, Whisper 9000, Expo web 8081.
+Local service ports: Supabase API 54321, Postgres 54322, Supabase Studio 54323, local mail catcher 54324, Whisper 9000, Expo web (dev) 8081, PWA preview 8090.
 
 ### 21.3 Useful commands
 
@@ -769,6 +885,8 @@ Local service ports: Supabase API 54321, Postgres 54322, Supabase Studio 54323, 
 | `worker/` | `npm test` | Unit tests (Vitest) |
 | `worker/` | `npm run typecheck` / `npm run build` / `npm start` | Type-check / compile to `dist/` / run compiled |
 | `app/` | `npm run typecheck`, `npm run lint` | Static checks |
+| `app/` | `npm run build:web` | Production web build + PWA step (`dist/`) |
+| `app/` | `npm run serve:web` | Preview the production build on port 8090 |
 | root | `npx supabase db reset` | Recreate the local DB from migrations |
 | root | `npx supabase gen types typescript --local` | Regenerate `database.types.ts` after schema changes |
 | root | `powershell scripts/make-test-audio.ps1` | Regenerate the sample meeting audio |
@@ -813,14 +931,15 @@ The IR covered Chapters 1–4 of Part 1 (Introduction, Literature Review, Method
 | System design: architecture | §3, §4, §18 | Architecture flowchart (§3), sequence diagram (§3.2) |
 | System design: database | §6 | ER diagram (§6.1), RLS/grant tables (§14) |
 | System design: process / behaviour | §7 | State machine (§7.1), map-reduce diagram (§10) |
-| System design: UI / navigation | §13 | Navigation tree (§13.1); screenshots should be captured from the running app |
+| System design: UI / navigation | §13 | Navigation tree (§13.1); app screenshots in `docs/screenshots/` (§13.5) |
 | Use cases (actors: User, Worker/System, Whisper, LLM) | §1.2, §13.2 | Derive from the capability table |
 | Implementation: speech-to-text | §8 | |
 | Implementation: name resolution (novel contribution) | §9 | |
 | Implementation: summarisation & prompt design | §10 | |
 | Implementation: ingestion & parsing | §11, §12 | |
+| Implementation: client and PWA | §13 | Screenshots (§13.5), caching table (§13.4) |
 | Security & privacy / ethics | §14, IR §2.1.5 | |
-| Testing | §16 (real results: 42/42 unit tests passing; type checks clean) | Test tables in §16.1 |
+| Testing | §16 (real results: 55/55 unit tests passing; type checks clean) | Test tables in §16.1 |
 | Evaluation (Objective 4) | §17, §19, §20 | |
 | Critical evaluation, limitations, future work | §18, §19, §20 | |
 

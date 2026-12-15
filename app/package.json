@@ -47,7 +47,8 @@
     "web": "expo start --web",
     "lint": "expo lint",
     "typecheck": "tsc --noEmit",
-    "build:web": "expo export -p web && node scripts/pwa.mjs"
+    "build:web": "expo export -p web && node scripts/pwa.mjs",
+    "serve:web": "node scripts/serve-web.mjs"
   },
   "private": true
 }

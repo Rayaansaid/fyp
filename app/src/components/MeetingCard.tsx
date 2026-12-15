@@ -21,8 +21,12 @@ export function MeetingCard({ meeting }: { meeting: Meeting }) {
             {formatRelativeDay(meeting.meeting_date)}
             {meeting.attendees.length ? ` · ${meeting.attendees.slice(0, 3).join(', ')}${extra}` : ''}
           </Text>
+          {meeting.status !== 'ready' && (
+            <View className="mt-2 flex-row">
+              <StatusBadge status={meeting.status} />
+            </View>
+          )}
         </View>
-        {meeting.status !== 'ready' && <StatusBadge status={meeting.status} />}
         <Icon name="chevron-forward" size={18} color={colors.faint} />
       </Pressable>
     </Link>

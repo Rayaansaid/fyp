@@ -52,7 +52,9 @@ function imperative(s: string): string {
 }
 
 function mapStage(prompt: string) {
-  const ts = turns(between(prompt, '<transcript>', '</transcript>'));
+  const chunk = between(prompt, '<transcript>', '</transcript>');
+  const ts = turns(chunk);
+  const start = chunk.trim().match(/^\[([\d:]+)\]/)?.[1] ?? null;
   const actions: { description: string; owner: string | null; due: string | null; quote: string }[] = [];
   const decisions: { text: string; quote: string }[] = [];
   const keyPoints: string[] = [];
@@ -71,7 +73,7 @@ function mapStage(prompt: string) {
 
   const summary = sentences(ts.map((t) => t.text).join(' ')).slice(0, 2).join(' ');
   return {
-    sections: [{ title: 'Discussion', summary, key_points: keyPoints, decisions, action_items: actions }],
+    sections: [{ title: 'Discussion', summary, start, key_points: keyPoints, decisions, action_items: actions }],
     speaker_identities: [],
   };
 }
@@ -80,6 +82,7 @@ function reduceStage(prompt: string) {
   let sections: {
     title?: string;
     summary?: string;
+    start?: string | null;
     key_points?: string[];
     decisions?: unknown[];
     action_items?: { description: string }[];
@@ -98,7 +101,7 @@ function reduceStage(prompt: string) {
     key_points: uniq(sections.flatMap((s) => s.key_points ?? []), (k) => k),
     decisions: sections.flatMap((s) => s.decisions ?? []),
     action_items: uniq(sections.flatMap((s) => s.action_items ?? []), (a) => a.description),
-    topics: sections.map((s) => ({ title: s.title ?? 'Discussion', summary: s.summary ?? '' })),
+    topics: sections.map((s) => ({ title: s.title ?? 'Discussion', summary: s.summary ?? '', start: s.start ?? null })),
   };
 }
 
