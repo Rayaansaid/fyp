@@ -14,7 +14,7 @@
  *    so meeting data is never written to the service-worker cache.
  */
 const BUILD_ID = '__BUILD_ID__';
-const PRECACHE = __PRECACHE__;
+const PRECACHE = '__PRECACHE__'; // replaced with the array of app-shell URLs
 const CACHE = `minutely-${BUILD_ID}`;
 const SHELL = '/index.html';
 

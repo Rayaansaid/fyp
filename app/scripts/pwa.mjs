@@ -63,7 +63,7 @@ const buildId = hash.digest('hex').slice(0, 12);
 const precache = files.map((f) => encodeURI(`/${f}`));
 
 const template = readFileSync(join(root, 'scripts', 'sw.js'), 'utf8');
-const sw = template.replace("'__BUILD_ID__'", JSON.stringify(buildId)).replace('__PRECACHE__', JSON.stringify(precache, null, 2));
+const sw = template.replace("'__BUILD_ID__'", JSON.stringify(buildId)).replace("'__PRECACHE__'", JSON.stringify(precache, null, 2));
 writeFileSync(join(dist, 'sw.js'), sw);
 
 // 3. Registration ----------------------------------------------------------------------------------
