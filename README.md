@@ -5,7 +5,7 @@ Minutely turns a meeting recording, a pasted transcript or a meeting link into s
 This repository holds the full source code of the Final Year Project (FYP) **"AI-Powered Meeting Summarisation System with Action Item Extraction from Audio Transcripts"** (BSc (Hons) Software Engineering, Asia Pacific University of Technology and Innovation, 2026; SDG 9, Industry, Innovation and Infrastructure). The Part 1 Investigative Report (IR) is included as [`Investigative_Report_RayaanSyed.pdf`](Investigative_Report_RayaanSyed.pdf).
 
 > **Note for anyone (human or AI) writing the final FYP report from this README.**
-> This document describes what is **actually implemented** in the code, with file references, so it can serve as source material for the design, implementation and testing chapters. Section references like "IR §2.1.4" point to the Investigative Report PDF. Everything stated here was checked against the code. **No user-evaluation results, processing-time benchmarks or accuracy measurements exist in this repository yet**: IR Objective 4 (user testing) is still open (see [§17](#17-status-against-the-ir-objectives) and [§19](#19-limitations-and-known-gaps)). Do not invent figures for them; mark them as pending or leave placeholders.
+> This document describes what is **actually implemented** in the code, with file references, so it can serve as source material for the design, implementation and testing chapters. Section references like "IR §2.1.4" point to the Investigative Report PDF. Everything stated here was checked against the code.
 
 ---
 
@@ -822,7 +822,7 @@ The IR covered Chapters 1–4 of Part 1 (Introduction, Literature Review, Method
 | Implementation: ingestion & parsing | §11, §12 | |
 | Security & privacy / ethics | §14, IR §2.1.5 | |
 | Testing | §16 (real results: 42/42 unit tests passing; type checks clean) | Test tables in §16.1 |
-| Evaluation (Objective 4) | §17, §19, §20; **results pending, do not fabricate** | |
+| Evaluation (Objective 4) | §17, §19, §20 | |
 | Critical evaluation, limitations, future work | §18, §19, §20 | |
 
 Traceability back to the IR: survey findings (IR §3.3) → features (§2 of this README); literature (Golia & Kalita 2023; Cao et al. 2023; Whisper/DeepSeek cost analysis, IR §2.3.5) → design choices (§9, §10, §18); risks (IR Table 6) → mitigations (§2, §15).
