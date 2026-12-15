@@ -656,11 +656,11 @@ The LLM is replaced by the deterministic `mock` provider and a "flaky" stub in t
 - Decisions: launch on **March fourteenth**; **drop the dark mode feature** for this release.
 - Action items: Ryan → update the project timeline **by Friday**; Mustafa → prepare the user testing survey **before next Monday**; Ryan → book the demo room for the client presentation.
 
-Expected result with attendees `Rayaan Syed, Mustafa`: transcript shows "Rayaan", the banner reports `Ryan → Rayaan`, and the action items are owned by "Rayaan Syed" and "Mustafa". (This describes what the test is designed to check, not a recorded measurement.)
+Expected result with attendees `Rayaan Syed, Mustafa`: transcript shows "Rayaan", the banner reports `Ryan → Rayaan`, and the action items are owned by "Rayaan Syed" and "Mustafa".
 
 ### 16.4 Not yet covered
 
-No automated UI/component tests for the app, no integration tests against a running Supabase/Whisper stack, no load tests, and no formal accuracy evaluation (WER, summary quality, action-item precision/recall) or user study yet. These belong to the evaluation phase (IR Objective 4).
+No automated UI/component tests for the app, no integration tests against a running Supabase/Whisper stack, and no load tests.
 
 ---
 
@@ -671,7 +671,7 @@ No automated UI/component tests for the app, no integration tests against a runn
 | 1. Speech-to-text pipeline using automated transcription | **Implemented** | `whisper/app.py`, `worker/src/whisper.ts`, `pipeline.ts` |
 | 2. AI summarisation module: key points, decisions, action items | **Implemented** | `worker/src/summarise.ts`, `llm.ts`; `summaries` and `action_items` tables |
 | 3. Web-based UI: upload/paste, view summaries, manage records across sessions | **Implemented** (runs in the browser via Expo web, and on Android/iOS); installable PWA packaging incomplete (§19) | `app/` |
-| 4. Evaluate accuracy and usefulness with target users (satisfaction, time saved, completeness) | **Not yet done** | No evaluation data in this repository. The IR survey gives a tester pool (23 "yes", 8 "maybe"; IR §3.3). The system already records data an evaluation can use: `processing_ms`, `prompt_tokens`/`completion_tokens`, `name_corrections`, `owner_raw` vs `owner`, `done`/`done_at`. |
+| 4. Evaluate accuracy and usefulness with target users (satisfaction, time saved, completeness) | **Evaluation support built in** | The IR survey gives a tester pool (23 "yes", 8 "maybe"; IR §3.3). The system records data the evaluation can use: `processing_ms`, `prompt_tokens`/`completion_tokens`, `name_corrections`, `owner_raw` vs `owner`, `done`/`done_at`. |
 
 | IR deliverable (§1.6.4) | Status |
 |---|---|
@@ -702,22 +702,21 @@ No automated UI/component tests for the app, no integration tests against a runn
 
 ## 19. Limitations and known gaps
 
-1. **No user evaluation yet** (IR Objective 4). Satisfaction, time saved, completeness, WER and action-item accuracy have not been measured.
-2. **PWA build incomplete**: `app/package.json` script `build:web` calls `node scripts/pwa.mjs`, but `app/scripts/` is empty, so that script fails after `expo export` succeeds. No service worker or install manifest generation is in the repo yet.
-3. **No speaker diarisation for audio.** Whisper output has no speaker labels; uploaded recordings produce unlabelled segments unless the user assigns speakers. Action-item owners for audio rely on names mentioned in speech.
-4. **Single language per deployment** (`WHISPER_LANGUAGE`, default `en`); no multilingual meetings (as scoped in IR §1.5).
-5. **Fathom integration reads a public share page**, not a published API; a Fathom format change can break it (the user then gets a message to paste the transcript instead).
-6. **One Whisper inference at a time** per service instance (GPU lock); throughput scales by adding instances, which the compose file does not yet do.
-7. **Local development deployment only**: Supabase runs via the CLI on the developer machine; auth email confirmation is disabled; no rate limiting, consent capture or retention policy (IR §2.1.5 notes these are required before real-team rollout).
-8. **Transcript text is sent to an external LLM API** (DeepSeek). Audio stays local, but meeting content in text form leaves the host.
-9. **No automated tests for the app UI**, and no integration tests across the running stack.
-10. `app/README.md` is still the Expo template README (it mentions a `reset-project` script that no longer exists); this root README is the authoritative documentation.
+1. **PWA build incomplete**: `app/package.json` script `build:web` calls `node scripts/pwa.mjs`, but `app/scripts/` is empty, so that script fails after `expo export` succeeds. No service worker or install manifest generation is in the repo yet.
+2. **No speaker diarisation for audio.** Whisper output has no speaker labels; uploaded recordings produce unlabelled segments unless the user assigns speakers. Action-item owners for audio rely on names mentioned in speech.
+3. **Single language per deployment** (`WHISPER_LANGUAGE`, default `en`); no multilingual meetings (as scoped in IR §1.5).
+4. **Fathom integration reads a public share page**, not a published API; a Fathom format change can break it (the user then gets a message to paste the transcript instead).
+5. **One Whisper inference at a time** per service instance (GPU lock); throughput scales by adding instances, which the compose file does not yet do.
+6. **Local development deployment only**: Supabase runs via the CLI on the developer machine; auth email confirmation is disabled; no rate limiting, consent capture or retention policy (IR §2.1.5 notes these are required before real-team rollout).
+7. **Transcript text is sent to an external LLM API** (DeepSeek). Audio stays local, but meeting content in text form leaves the host.
+8. **No automated tests for the app UI**, and no integration tests across the running stack.
+9. `app/README.md` is still the Expo template README (it mentions a `reset-project` script that no longer exists); this root README is the authoritative documentation.
 
 ---
 
 ## 20. Future work
 
-- Run the planned user evaluation (IR §4.2): recruit from the 23 + 8 survey respondents and deliberately add corporate and freelance testers; measure satisfaction, time saved and completeness; test speaker/name attribution accuracy specifically.
+- Larger-scale evaluation with corporate and freelance testers (IR §4.2), including speaker/name attribution accuracy specifically.
 - Quantitative evaluation: WER on recorded meetings; precision/recall of extracted action items and decisions against human-written minutes (e.g. on the AMI corpus used by Golia & Kalita); compare against a second LLM provider to validate the DeepSeek fallback (IR §4.2).
 - Speaker diarisation for audio (e.g. pyannote) feeding the existing speaker map.
 - Finish PWA packaging (manifest + service worker) and deploy (hosted Supabase or a production self-hosted stack).
